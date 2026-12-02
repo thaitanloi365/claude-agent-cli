@@ -8,7 +8,7 @@ import { join } from "node:path";
 test("dist/cli.js is built from the current source (run `make build`)", () => {
   const root = join(import.meta.dir, "..");
   const out = join(mkdtempSync(join(tmpdir(), "cagent-dist-")), "cli.js");
-  const build: string = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.build;
+  const build: string = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.dist;
   execSync(`npx ${build.replace("--outfile=dist/cli.js", `--outfile=${out}`)} --log-level=error`, { cwd: root });
   expect(readFileSync(join(root, "dist", "cli.js"), "utf8") === readFileSync(out, "utf8")).toBe(true);
 });

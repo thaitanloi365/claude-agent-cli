@@ -1,4 +1,4 @@
-.PHONY: all deps build test typecheck install dev credits auth-status clean
+.PHONY: all deps build test typecheck install dev credits auth-status
 
 all: deps typecheck test
 
@@ -6,7 +6,7 @@ deps:
 	bun install
 
 build:
-	npm run build
+	npm run dist
 
 test:
 	bun test
@@ -26,6 +26,3 @@ credits:
 
 auth-status:
 	bun src/cli.tsx auth status
-
-clean:
-	rm -rf dist
