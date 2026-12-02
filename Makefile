@@ -1,29 +1,31 @@
-.PHONY: all install test sync clean credits auth-status
+.PHONY: all deps build test typecheck install dev credits auth-status clean
 
-# Default target
-all: sync test
+all: deps typecheck test
 
-# Sync virtual environment dependencies with uv
-sync:
-	uv sync
+deps:
+	bun install
 
-# Install globally via uv tool (accessible anywhere in terminal)
-install:
-	uv tool install --editable . --force
+build:
+	npm run build
 
-# Run pytest test suite
 test:
-	uv run pytest -v
+	bun test
 
-# Check credit status
+typecheck:
+	npx tsc --noEmit
+
+# Put cagent, claude-agent and claude-agent-cli on your PATH (needs Node 22+).
+install: deps build
+	npm install -g .
+
+dev:
+	bun src/cli.tsx
+
 credits:
-	uv run cagent credits
+	bun src/cli.tsx credits
 
-# Check auth status
 auth-status:
-	uv run cagent auth status
+	bun src/cli.tsx auth status
 
-# Clean up caches and temporary files
 clean:
-	rm -rf .pytest_cache .ruff_cache dist build *.egg-info src/*.egg-info
-	find . -type d -name __pycache__ -exec rm -rf {} +
+	rm -rf dist

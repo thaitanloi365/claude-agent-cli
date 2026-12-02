@@ -17,7 +17,6 @@
   "scripts": {
     "dev": "bun src/cli.tsx",
     "build": "esbuild src/cli.tsx --bundle --platform=node --format=esm --packages=external --outfile=dist/cli.js",
-    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

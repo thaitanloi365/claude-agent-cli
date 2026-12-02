@@ -2,14 +2,14 @@
 
 **A local coding agent CLI that works like Claude Code and bills your Anthropic API key. It lets you spend Claude Console promotional credits, such as Claude for Startups credits or the monthly API credits on Max and Team plans, on coding in your own repo.**
 
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Node.js 22+](https://img.shields.io/badge/node-22%2B-green)
 ![Claude Agent SDK](https://img.shields.io/badge/built%20on-Claude%20Agent%20SDK-d97757)
-![uv](https://img.shields.io/badge/install-uv-purple)
+![Ink](https://img.shields.io/badge/UI-Ink-purple)
 
-Maybe you got API credits from the **Claude for Startups program** or a VC partner, or you get the monthly **API credits included with a Max or Team plan**. You want to use them for coding, but Claude Code won't spend them. `cagent` is a terminal coding agent built on Anthropic's official [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-python). Like Claude Code, it reads, edits and runs code in your project. The difference is that it draws from those credits.
+Maybe you got API credits from the **Claude for Startups program** or a VC partner, or you get the monthly **API credits included with a Max or Team plan**. You want to use them for coding, but Claude Code won't spend them. `cagent` is a terminal coding agent built on Anthropic's official [Claude Agent SDK](https://github.com/anthropics/claude-agent-sdk-typescript). Like Claude Code, it reads, edits and runs code in your project. The difference is that it draws from those credits.
 
 ```bash
-uv tool install git+https://github.com/thaitanloi365/claude-agent-cli
+npm install -g github:thaitanloi365/claude-agent-cli
 cagent auth login          # paste an API key from platform.claude.com
 cagent                     # start coding
 ```
@@ -42,7 +42,7 @@ Without `cagent`, you can only reach those credits from the Console playground o
 
 ## ✨ Features
 
-- **Feels like Claude Code:** an interactive REPL with live markdown streaming, diffs for edits, a `/` command menu, `@` file picking, `Shift+Tab` permission modes and `Esc` to interrupt.
+- **Feels like Claude Code:** an [Ink](https://github.com/vadimdemedes/ink) terminal UI laid out like Claude Code's, with live markdown streaming, tool calls and their results, diffs for edits, a `/` command menu, `@` file picking, `Shift+Tab` permission modes and `Esc` to interrupt. You can keep typing while Claude works.
 - **Uses your Console credits:** runs on `ANTHROPIC_API_KEY`, so promotional credits are spent before your purchased balance.
 - **Separate from Claude Code:** keeps its own config dir (`~/.claude-agent-cli/claude_home`), so it never touches your Claude Code login.
 - **Reuses your setup:** picks up `~/.claude/settings.json` (model, effort, permissions, hooks), your project's `CLAUDE.md`, your skills and your MCP servers.
@@ -57,19 +57,21 @@ Without `cagent`, you can only reach those credits from the Console playground o
 
 ### 1. Install
 
-You need Python 3.10+ and [uv](https://docs.astral.sh/uv/).
+You need [Node.js](https://nodejs.org) 22 or newer.
 
 ```bash
-uv tool install git+https://github.com/thaitanloi365/claude-agent-cli
+npm install -g github:thaitanloi365/claude-agent-cli
 ```
 
-Or install from a clone to hack on it:
+Or install from a clone to hack on it (needs [Bun](https://bun.sh) too):
 
 ```bash
 git clone https://github.com/thaitanloi365/claude-agent-cli.git
 cd claude-agent-cli
-uv tool install --editable . --force
+make install
 ```
+
+Coming from the Python version? Remove it first so its `cagent` doesn't shadow the new one: `uv tool uninstall claude-agent-cli`. Your config, API key, spend ledger, history and sessions in `~/.claude-agent-cli` carry over.
 
 Either way you get three commands that do the same thing: `cagent`, `claude-agent` and `claude-agent-cli`.
 
@@ -107,21 +109,23 @@ Your promotional credits appear under **Promotional credits** on the [Console bi
 cagent
 ```
 
+- Keep typing while Claude works: `Enter` sends the message, and Claude reads it at its next step, as in Claude Code.
 - Arrow-key history (`~/.claude-agent-cli/history`); `Ctrl+R` searches it.
+- Type `?` on an empty prompt to see the shortcuts.
 - Type `/` for a command menu with descriptions. It also lists Claude Code's own commands and your skills (`/compact`, `/context`, `/init`, `/code-review`, …), which run through the SDK.
 - Arguments autocomplete too: `/model `, `/agent `, `/permission `, `/thinking `.
 - Type `@` to pick a file from the working directory.
 - `Ctrl+V` attaches the image on the clipboard (a screenshot, say) as `[Image #1]`; delete the placeholder to drop it. Works on macOS, and on Linux with `wl-paste` or `xclip`.
 - After a turn, Claude's guess at your next prompt shows dim in the empty prompt; `Tab` or `→` takes it. Claude Code decides when one is worth showing, so not every turn gets one. Each guess is a small extra request on your credits; set `"promptSuggestionEnabled": false` in `~/.claude/settings.json` to turn them off.
 - Start a line with `!` to run a shell command (`!git status`); Claude sees its output with your next message.
-- `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows in the bottom bar.
+- `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows under the prompt.
 - Replies stream as live markdown with highlighted code. A spinner shows while Claude thinks or a tool runs.
-- Tool calls show as `● Tool(args)` with a short `⎿` result preview, and edits show a diff.
-- Permission requests are an arrow-key (or number) menu.
-- `Esc` or `Ctrl+C` stops the current turn without leaving the REPL.
+- Tool calls show as `⏺ Tool(args)` with a short `⎿` result preview, and edits show a diff with the file's line numbers. The dot blinks while the tool runs, then turns green, or red on an error. A subagent's steps show under its task while it works.
+- Permission requests use Claude Code's dialog: an arrow-key (or number) menu.
+- `Esc` or `Ctrl+C` stops the current turn without leaving the REPL; press it again if Claude doesn't stop. `Ctrl+C` twice on an empty prompt, `Ctrl+D` or `/exit` quits.
 - `Esc Esc` on an empty prompt (or `/rewind`) goes back to before an earlier prompt: restore the code, the conversation, or both. Restoring the conversation puts that prompt back in the input to edit. Only edits made with Claude's file tools are undone; changes made through Bash stay.
-- `Esc+Enter`, `Ctrl+J` or a trailing `\` + `Enter` starts a new line.
-- The bottom bar shows the model, agent, permission mode, session spend and cagent's spend this month.
+- `Option+Enter` (`Esc+Enter`), `Ctrl+J`, a trailing `\` + `Enter`, or `Shift+Enter` in terminals with the kitty keyboard protocol starts a new line.
+- The line under the prompt shows the permission mode, model, agent, session spend, cagent's spend this month and the git branch.
 
 Slash commands:
 
@@ -301,24 +305,29 @@ No. Promotional credits only apply to the first-party Claude API, which is what 
 ## 🧪 Development
 
 ```bash
-make test        # or: uv run pytest -v
+bun install
+bun run dev      # run from source
+make test        # bun test
+make typecheck   # tsc --noEmit
+make build       # dist/cli.js, the file npm installs; it is committed, and a test fails when it is stale
 ```
 
 ```
-src/claude_agent_cli/
-├── cli.py          # Typer CLI and command routing
-├── repl.py         # prompt_toolkit REPL and slash commands
-├── agent.py        # Claude Agent SDK runner and interactive session
-├── streaming.py    # Live token and thinking stream renderer
-├── permissions.py  # Interactive tool permission prompts
-├── subagents.py    # Built-in and custom agent personas
-├── skills.py       # Skill discovery and sync
-├── mcp.py          # MCP server discovery
-├── tools.py        # In-process SDK MCP tools (spend, git status)
-├── usage.py        # Spend tracking and usage ledger
-├── sessions.py     # Session history and resume
-├── config.py       # Config, model aliases and API key handling
-└── ui.py           # Rich terminal styling
+src/
+├── cli.tsx         # Command line: flags, subcommands, REPL / one-shot / -p
+├── agent.ts        # Claude Agent SDK options, the interactive session, one-shot runs
+├── stream.ts       # SDK messages -> transcript items and the live area
+├── permissions.ts  # Permission modes and the canUseTool callback
+├── repl.ts         # Slash commands, completions, history, ! shell, clipboard images
+├── render.ts       # Markdown, tables, panels, diffs
+├── subagents.ts    # Built-in and custom agent personas
+├── skills.ts       # Skill discovery and sync
+├── mcp.ts          # MCP server discovery
+├── tools.ts        # In-process SDK MCP tools (spend, git status)
+├── usage.ts        # Spend tracking and usage ledger
+├── sessions.ts     # Session history, /resume and /rewind
+├── config.ts       # Config, model aliases and API key handling
+└── ui/             # Ink components: App, PromptInput, dialogs, spinner, transcript items
 ```
 
 Issues and PRs are welcome. If cagent helped you put your credits to use, a ⭐ helps other people find it.

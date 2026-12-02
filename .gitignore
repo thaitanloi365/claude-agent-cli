@@ -1,15 +1,9 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-.pytest_cache/
-.ruff_cache/
+node_modules/
 
-# Virtual environments
+# Left over from the Python version
 .venv/
+__pycache__/
+.pytest_cache/
 
 # Environment and local configs
 .env
@@ -18,7 +12,3 @@ wheels/
 
 # Stray tool output
 undefined/
-
-# Node / Bun
-node_modules/
-dist/
