@@ -174,6 +174,17 @@ def save_config(config: CagentConfig) -> None:
         json.dump(dumped, f, indent=2)
 
 
+def prompt_suggestions_enabled(config: CagentConfig) -> bool:
+    """On unless Claude Code's settings.json turns them off, as Claude Code itself does."""
+    path = config.claude_settings_path
+    if not (config.reuse_claude_cli_config and path and path.exists()):
+        return True
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("promptSuggestionEnabled") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def get_api_key(explicit_key: Optional[str] = None) -> Optional[str]:
     """Resolve Anthropic API key with precedence:
 

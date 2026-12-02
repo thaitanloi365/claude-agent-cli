@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import random
 import re
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import has_completions
+from prompt_toolkit.filters import Condition, has_completions
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import create_input
 from prompt_toolkit.key_binding import KeyBindings
@@ -71,6 +72,14 @@ MODE_LABELS = {
     "bypassPermissions": ("#ff5f5f", "⏵⏵ bypass permissions"),
 }
 SKIP_PATHS = {".git", ".venv", "node_modules", "__pycache__", ".DS_Store"}
+# Shown dim in the empty prompt until the first turn, like Claude Code's example prompts.
+EXAMPLE_PROMPTS = [
+    "fix the failing tests",
+    "explain how this project is laid out",
+    "review my uncommitted changes",
+    "find dead code",
+    "add a test for the last bug fix",
+]
 
 MENU_STYLE = {
     "prompt": "bold #00afff",
@@ -82,6 +91,7 @@ MENU_STYLE = {
     "scrollbar.background": "bg:default",
     "scrollbar.button": "bg:#585858",
     "bottom-toolbar": "noreverse #808080",
+    "placeholder": "#808080",
 }
 
 
@@ -185,8 +195,12 @@ class ReplCompleter(Completer):
             yield from self.paths.get_completions(Document(mention.group(1)), complete_event)
 
 
-def create_key_bindings(cycle_mode: Optional[Callable[[], None]] = None) -> KeyBindings:
-    """Enter sends; Esc+Enter, Ctrl+J or a trailing backslash add a new line; Shift+Tab cycles the mode."""
+def create_key_bindings(
+    cycle_mode: Optional[Callable[[], None]] = None,
+    suggestion: Optional[Callable[[], str]] = None,
+) -> KeyBindings:
+    """Enter sends; Esc+Enter, Ctrl+J or a trailing backslash add a new line; Shift+Tab cycles the mode;
+    Tab or Right on an empty prompt takes the suggested prompt."""
     kb = KeyBindings()
 
     @kb.add("escape", "enter")
@@ -198,6 +212,14 @@ def create_key_bindings(cycle_mode: Optional[Callable[[], None]] = None) -> KeyB
         @kb.add("s-tab", filter=~has_completions)
         def _cycle(event) -> None:
             cycle_mode()
+
+    if suggestion:
+        offered = Condition(lambda: not get_app().current_buffer.text and bool(suggestion()))
+
+        @kb.add("tab", filter=offered)
+        @kb.add("right", filter=offered)
+        def _accept(event) -> None:
+            event.current_buffer.insert_text(suggestion())
 
     @kb.add("enter")
     def _submit(event) -> None:
@@ -287,6 +309,7 @@ def print_repl_help(sdk_commands: int = 0) -> None:
     if sdk_commands:
         table.add_row("/compact, /init, …", f"{sdk_commands} Claude Code commands and skills; type / to browse")
     table.add_row("@path", "Mention a file; Tab or arrows pick from the menu")
+    table.add_row("Tab / → on empty prompt", "Take the dim suggested next prompt")
     table.add_row("Shift+Tab", "Cycle permission mode: ask, accept edits, plan")
     table.add_row("Esc / Ctrl+C", "Interrupt Claude while a turn runs")
     table.add_row("Esc+Enter, Ctrl+J, \\+Enter", "New line in the prompt")
@@ -379,14 +402,23 @@ async def run_repl(
             ("", "".join(f" · {e}" for e in extras if e)),
         ]
 
+    example = random.choice(EXAMPLE_PROMPTS)
+
+    def placeholder() -> list[tuple[str, str]]:
+        if session.suggestion:
+            return [("class:placeholder", session.suggestion)]
+        return [("class:placeholder", f'Try "{example}"')] if session.last_result is None else []
+
     pt_session: PromptSession = PromptSession(
         history=FileHistory(str(DEFAULT_HISTORY_FILE)),
         completer=completer,
         style=Style.from_dict(MENU_STYLE),
-        key_bindings=create_key_bindings(cycle_mode),
+        key_bindings=create_key_bindings(cycle_mode, lambda: session.suggestion),
         bottom_toolbar=bottom_toolbar,
+        placeholder=placeholder,
         refresh_interval=60,  # keeps the reset countdown current while idle
     )
+    session.on_suggestion = pt_session.app.invalidate  # the suggestion lands while the prompt is already up
 
     try:
         while True:

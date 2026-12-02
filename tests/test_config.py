@@ -7,9 +7,22 @@ from claude_agent_cli.config import (
     get_api_key,
     load_config,
     mask_api_key,
+    prompt_suggestions_enabled,
     resolve_model_name,
     save_config,
 )
+
+
+def test_prompt_suggestions_follow_claude_code_setting(tmp_path):
+    settings = tmp_path / "settings.json"
+    config = CagentConfig(claude_settings_path=settings)
+    assert prompt_suggestions_enabled(config)  # no settings file
+    settings.write_text('{"promptSuggestionEnabled": false}')
+    assert not prompt_suggestions_enabled(config)
+    settings.write_text('{"model": "opus"}')
+    assert prompt_suggestions_enabled(config)
+    settings.write_text("not json")
+    assert prompt_suggestions_enabled(config)
 
 
 def test_resolve_model_name():

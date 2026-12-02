@@ -19,7 +19,43 @@ import subprocess
 
 from claude_agent_sdk import RateLimitInfo
 
-from claude_agent_cli.repl import ReplCompleter, git_location, is_slash_command, limit_countdown, run_turn
+from claude_agent_cli.repl import ReplCompleter, create_key_bindings, git_location, is_slash_command, limit_countdown, run_turn
+
+
+def test_tab_or_right_takes_the_suggested_prompt():
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    with create_pipe_input() as inp:
+        session = PromptSession(
+            input=inp, output=DummyOutput(), key_bindings=create_key_bindings(suggestion=lambda: "run the tests")
+        )
+        inp.send_text("\t\r")
+        assert session.prompt() == "run the tests"
+        inp.send_text("\x1b[C\r")  # Right arrow
+        assert session.prompt() == "run the tests"
+        inp.send_text("fix\t\r")  # once you type, Tab no longer takes it
+        assert session.prompt() == "fix"
+
+
+@pytest.mark.asyncio
+async def test_suggestion_tap_passes_suggestions_and_keeps_every_frame(monkeypatch):
+    from claude_agent_sdk import ClaudeAgentOptions
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    from claude_agent_cli.agent import SuggestionTap
+
+    frames = [{"type": "result"}, {"type": "prompt_suggestion", "suggestion": "run the tests"}]
+
+    async def fake_read(self):
+        for frame in frames:
+            yield frame
+
+    monkeypatch.setattr(SubprocessCLITransport, "read_messages", fake_read)
+    got = []
+    tap = SuggestionTap(ClaudeAgentOptions(), got.append)
+    assert [frame async for frame in tap.read_messages()] == frames
+    assert got == ["run the tests"]
 
 
 def _complete(completer, text):

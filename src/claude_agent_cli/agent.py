@@ -27,10 +27,13 @@ from claude_agent_sdk import (
     UserMessage,
     query,
 )
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+from claude_agent_sdk.types import _configure_can_use_tool
 from claude_agent_cli.config import (
     CagentConfig,
     get_api_key,
     load_config,
+    prompt_suggestions_enabled,
     resolve_model_name,
 )
 from claude_agent_cli.permissions import (
@@ -60,6 +63,21 @@ warnings.filterwarnings("ignore", category=CanUseToolShadowedWarning)
 
 class MissingApiKeyError(Exception):
     """Raised when Anthropic API key cannot be resolved."""
+
+
+class SuggestionTap(SubprocessCLITransport):
+    """The SDK's own transport, passing on the prompt_suggestion messages its parser drops."""
+
+    def __init__(self, options: ClaudeAgentOptions, on_suggestion: Callable[[str], None]):
+        # Set up as ClaudeSDKClient sets up its default transport; the prompt is unused in streaming mode.
+        super().__init__(prompt="", options=_configure_can_use_tool(options))
+        self.on_suggestion = on_suggestion
+
+    async def read_messages(self) -> AsyncIterator[dict[str, Any]]:  # type: ignore[override]
+        async for data in super().read_messages():
+            if data.get("type") == "prompt_suggestion":
+                self.on_suggestion(data.get("suggestion") or "")
+            yield data
 
 
 def build_agent_options(
@@ -290,6 +308,12 @@ class AgentInteractiveSession:
         # and a resumed session's total starts from the spend saved in its transcript.
         self.session_spent = get_session_spent(resume) if resume else 0.0
         self.persona_note = ""
+        self.suggestion = ""  # Claude's guess at the next prompt, sent after a turn ends
+        self.on_suggestion: Callable[[], None] = lambda: None
+
+    def _suggested(self, text: str) -> None:
+        self.suggestion = text
+        self.on_suggestion()
 
     async def start(self) -> None:
         """Start the ClaudeSDKClient connection."""
@@ -306,7 +330,13 @@ class AgentInteractiveSession:
             include_partial_messages=True,
             is_interactive=True,
         )
-        self.client = ClaudeSDKClient(options=options)
+        transport = None
+        if prompt_suggestions_enabled(self.config):
+            options.extra_args["prompt-suggestions"] = None
+            # Without this the CLI's remote feature flag keeps suggestions off in SDK sessions.
+            options.env["CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION"] = os.environ.get("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "1")
+            transport = SuggestionTap(options, self._suggested)
+        self.client = ClaudeSDKClient(options=options, transport=transport)
         await self.client.connect()
 
     async def restart(self) -> None:
@@ -348,6 +378,8 @@ class AgentInteractiveSession:
         if not self.client:
             raise RuntimeError("Agent session is not started. Call start() first.")
 
+        # shortcut: a suggestion for the previous turn that lands mid-turn still shows; track turn ids if that bites.
+        self.suggestion = ""
         await self.client.query(self.persona_note + prompt)
         self.persona_note = ""
         last_result: Optional[ResultMessage] = None

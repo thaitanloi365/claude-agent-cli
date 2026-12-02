@@ -111,6 +111,7 @@ cagent
 - Type `/` for a command menu with descriptions. It also lists Claude Code's own commands and your skills (`/compact`, `/context`, `/init`, `/code-review`, …), which run through the SDK.
 - Arguments autocomplete too: `/model `, `/agent `, `/permission `, `/thinking `.
 - Type `@` to pick a file from the working directory.
+- After a turn, Claude's guess at your next prompt shows dim in the empty prompt; `Tab` or `→` takes it. Claude Code decides when one is worth showing, so not every turn gets one. Each guess is a small extra request on your credits; set `"promptSuggestionEnabled": false` in `~/.claude/settings.json` to turn them off.
 - `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows in the bottom bar.
 - Replies stream as live markdown with highlighted code. A spinner shows while Claude thinks or a tool runs.
 - Tool calls show as `● Tool(args)` with a short `⎿` result preview, and edits show a diff.
