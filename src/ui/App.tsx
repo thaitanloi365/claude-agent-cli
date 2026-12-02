@@ -31,7 +31,7 @@ import { getSessions, listPrompts, oneLine, sessionLabel, sessionTitle } from ".
 import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
 import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
 import { BUILTIN_AGENTS } from "../subagents.ts";
-import { duration, Tasks, type Task } from "../tasks.ts";
+import { duration, taskLabel, Tasks, type Task } from "../tasks.ts";
 import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
 import { PermissionDialog, PickerDialog, TasksDialog } from "./Dialogs.tsx";
 import * as ed from "./editor.ts";
@@ -648,7 +648,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               sessionSpent={session.sessionSpent}
               monthSpent={monthSpent}
               cwd={session.cwd}
-              tasks={background.length}
+              tasks={background.length ? taskLabel(background) : ""}
               focused={focused}
               agents={background.filter((t) => t.type === "local_agent")}
               branch={branch}
@@ -689,7 +689,7 @@ function StatusLine({ text }: { text: string }) {
 }
 
 /** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; tasks: number; focused: boolean; agents: Task[]; branch: string; limit: string; hint: string; width: number }) {
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; tasks: string; focused: boolean; agents: Task[]; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
   const parts: [string, string][] = [
@@ -725,7 +725,7 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
             <>
               <Text color={theme.secondary}> · </Text>
               <Text color={theme.background} inverse={p.focused}>
-                {plural(p.tasks, "background task")}
+                {p.tasks}
               </Text>
               <Text color={theme.secondary}>{p.focused ? " · enter to view tasks" : " · ↓ to manage"}</Text>
             </>

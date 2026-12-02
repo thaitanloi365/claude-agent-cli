@@ -1565,6 +1565,11 @@ function duration(ms) {
   if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
   return `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
 }
+function taskLabel(list) {
+  const type = list.every((t) => t.type === list[0]?.type) ? list[0]?.type : "";
+  const word = type === "local_bash" ? "shell" : type === "local_agent" ? "background agent" : "background task";
+  return `${list.length} ${word}${list.length === 1 ? "" : "s"}`;
+}
 function tailFile(path, lines = 10) {
   try {
     const size = statSync2(path).size;
@@ -2023,10 +2028,10 @@ function TasksDialog({ tasks, onStop, onClose }) {
   const actions = pick === "earlier" ? earlier.length ? ` \xB7 Enter to ${expanded ? "collapse" : "expand"}` : "" : `${pick?.status === "running" ? " \xB7 x to stop" : ""} \xB7 Enter to view`;
   return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", paddingX: 2, marginTop: 1, children: [
     /* @__PURE__ */ jsx3(Text3, { bold: true, color: theme.permission, children: "Background" }),
-    /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: plural(rows.length, "background task") }),
-    shells.length ? /* @__PURE__ */ jsx3(Text3, { bold: true, children: "  Shells" }) : null,
+    /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: taskLabel(rows) }),
+    shells.length && agents.length ? /* @__PURE__ */ jsx3(Text3, { bold: true, children: "  Shells" }) : null,
     shells.map(row),
-    agents.length ? /* @__PURE__ */ jsx3(Text3, { bold: true, children: "  Background agents" }) : null,
+    shells.length && agents.length ? /* @__PURE__ */ jsx3(Text3, { bold: true, children: "  Background agents" }) : null,
     agents.map(row),
     /* @__PURE__ */ jsxs3(Text3, { bold: expanded, children: [
       marker(pick === "earlier"),
@@ -2891,7 +2896,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           sessionSpent: session.sessionSpent,
           monthSpent,
           cwd: session.cwd,
-          tasks: background.length,
+          tasks: background.length ? taskLabel(background) : "",
           focused,
           agents: background.filter((t) => t.type === "local_agent"),
           branch,
@@ -2943,7 +2948,7 @@ function Footer(p) {
       /* @__PURE__ */ jsx6(Text6, { color: color ?? theme.secondary, children: label }),
       p.tasks ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: " \xB7 " }),
-        /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: plural(p.tasks, "background task") }),
+        /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: p.tasks }),
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: p.focused ? " \xB7 enter to view tasks" : " \xB7 \u2193 to manage" })
       ] }) : /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: extra })
     ] }),

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resultPreview } from "../src/render.ts";
-import { duration, tailFile, Tasks } from "../src/tasks.ts";
+import { duration, tailFile, taskLabel, Tasks } from "../src/tasks.ts";
 
 const sys = (subtype: string, fields: Record<string, unknown>) => ({ type: "system", subtype, ...fields }) as any;
 const call = (id: string, name: string, input: Record<string, unknown>, parent: string | null = null) =>
@@ -36,6 +36,9 @@ describe("Tasks", () => {
     const { lines } = recorded(tasks);
     expect(lines.every((l) => l === null)).toBe(true); // a subagent's own shell gets no line
     expect(tasks.background.map((t) => t.id)).toEqual(["b1", "a1"]);
+    // Named as Claude Code names them: by kind when they are all one kind.
+    const [b1, a1] = tasks.background as [any, any];
+    expect([taskLabel([b1]), taskLabel([b1, b1]), taskLabel([a1]), taskLabel([a1, a1]), taskLabel([b1, a1]), taskLabel([])]).toEqual(["1 shell", "2 shells", "1 background agent", "2 background agents", "2 background tasks", "0 background tasks"]);
     const [sh, ag] = tasks.background;
     expect(sh).toMatchObject({ command: "sleep 40", outputFile: "/tmp/b1.output", status: "running" });
     expect(ag).toMatchObject({ subagentType: "general-purpose", activity: "Running sleep 15", tokens: 8150, toolUses: 1, model: "claude-sonnet-5-5", prompt: "Run sleep 15", steps: ["Bash(sleep 15)"] });

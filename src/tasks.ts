@@ -38,6 +38,13 @@ export function duration(ms: number): string {
   return `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`;
 }
 
+/** Claude Code's name for a set of tasks: "1 shell", "2 background agents", or "3 background tasks" when they are mixed. */
+export function taskLabel(list: Task[]): string {
+  const type = list.every((t) => t.type === list[0]?.type) ? list[0]?.type : "";
+  const word = type === "local_bash" ? "shell" : type === "local_agent" ? "background agent" : "background task";
+  return `${list.length} ${word}${list.length === 1 ? "" : "s"}`;
+}
+
 /** The last `lines` lines of a file, reading at most its last 16 KB; "" when it is missing. */
 export function tailFile(path: string, lines = 10): string {
   try {

@@ -232,10 +232,12 @@ describe("App", () => {
     sdk.instances[0]!.emit({ type: "system", subtype: "background_tasks_changed", tasks: [shell] } as any);
     await tick(30);
     expect(plain()).toContain('⏺ Agent "Wait a bit" finished · 3s');
+    expect(plain()).toContain("ask before tools · 1 shell · ↓ to manage");
     await type(stdin, KEYS.down, KEYS.enter);
     await tick(20);
     expect(plain()).toContain("  sleep 40\n  shell\n"); // the only task opens at once
     await type(stdin, KEYS.left);
+    expect(plain()).toMatch(/  Background\n  1 shell\n  ❯ ⏺ sleep 40 +running\n/); // one kind: no Shells heading
     expect(plain()).toContain("\n      Earlier in this session (1)\n");
     await type(stdin, KEYS.down);
     expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand · Esc to close");

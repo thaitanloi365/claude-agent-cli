@@ -4,7 +4,7 @@ import { Box, Text, useAnimation, useInput } from "ink";
 import React, { useState } from "react";
 import type { PermissionChoice, PermissionRequest } from "../permissions.ts";
 import { editDiff, lineOf, shortCount } from "../render.ts";
-import { duration, tailFile, type Task, type Tasks } from "../tasks.ts";
+import { duration, tailFile, taskLabel, type Task, type Tasks } from "../tasks.ts";
 import { plural } from "./ItemView.tsx";
 import { Select, type Option } from "./Select.tsx";
 import { theme } from "./theme.ts";
@@ -247,10 +247,11 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
       <Text bold color={theme.permission}>
         Background
       </Text>
-      <Text color={theme.secondary}>{plural(rows.length, "background task")}</Text>
-      {shells.length ? <Text bold>{"  Shells"}</Text> : null}
+      <Text color={theme.secondary}>{taskLabel(rows)}</Text>
+      {/* Headings only when both kinds run, as in Claude Code */}
+      {shells.length && agents.length ? <Text bold>{"  Shells"}</Text> : null}
       {shells.map(row)}
-      {agents.length ? <Text bold>{"  Background agents"}</Text> : null}
+      {shells.length && agents.length ? <Text bold>{"  Background agents"}</Text> : null}
       {agents.map(row)}
       <Text bold={expanded}>
         {marker(pick === "earlier")}
