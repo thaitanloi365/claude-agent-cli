@@ -1,0 +1,130 @@
+/** Config, ledger, sessions, skills, MCP and personas: the files cagent shares with the Python version. */
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig } from "../src/config.ts";
+import { discoverAllMcpServers, getActiveMcpServers } from "../src/mcp.ts";
+import { typedText } from "../src/sessions.ts";
+import { parseSkillMetadata } from "../src/skills.ts";
+import { BUILTIN_AGENTS, getAgentDefinitions, getAgentSpec, loadCustomAgents } from "../src/subagents.ts";
+import { getMonthSpent, getTotalSpent, loadLedger, localIso, recordUsage, USAGE_FILE } from "../src/usage.ts";
+
+const usage = (cost: number) => ({ session_id: "s", model: "m", agent: "coder", prompt: "p", duration_ms: 1, input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: cost });
+
+describe("config", () => {
+  test("lives under the (test) home", () => {
+    expect(CONFIG_DIR).toBe(join(process.env.HOME!, ".claude-agent-cli"));
+  });
+
+  test("model aliases", () => {
+    expect(resolveModelName("Opus")).toBe("claude-opus-5-5");
+    expect(resolveModelName(" sonnet 4.6 ")).toBe("claude-sonnet-4-6");
+    expect(resolveModelName("claude-custom")).toBe("claude-custom");
+  });
+
+  test("masks keys", () => {
+    expect(maskApiKey(null)).toBe("Not configured");
+    expect(maskApiKey("short")).toBe("****");
+    expect(maskApiKey("sk-ant-api03-abcdefgh1234")).toBe("sk-ant-a...1234");
+  });
+
+  test("saves and loads, never keeping one run's flags", () => {
+    const config = { ...loadConfig(), default_model: "claude-haiku-5-5", allowed_tools: ["Bash"] };
+    saveConfig(config);
+    const loaded = loadConfig();
+    expect(loaded.default_model).toBe("claude-haiku-5-5");
+    expect(loaded.allowed_tools).toBeUndefined();
+  });
+
+  test("API key precedence: flag, env, saved", () => {
+    saveConfig({ ...loadConfig(), anthropic_api_key: "saved" });
+    expect(getApiKey()).toBe("saved");
+    process.env.ANTHROPIC_API_KEY = "env";
+    expect(getApiKey()).toBe("env");
+    expect(getApiKey(" flag ")).toBe("flag");
+    delete process.env.ANTHROPIC_API_KEY;
+    saveConfig({ ...loadConfig(), anthropic_api_key: null });
+  });
+
+  test("prompt suggestions follow Claude Code's setting", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "settings-")), "settings.json");
+    const config = { ...defaultConfig(), claude_settings_path: path };
+    expect(promptSuggestionsEnabled(config)).toBe(true);
+    writeFileSync(path, JSON.stringify({ promptSuggestionEnabled: false }));
+    expect(promptSuggestionsEnabled(config)).toBe(false);
+    expect(promptSuggestionsEnabled({ ...config, reuse_claude_cli_config: false })).toBe(true);
+  });
+});
+
+describe("usage ledger", () => {
+  test("keeps the Python ledger's format and sums by month", async () => {
+    writeFileSync(USAGE_FILE, JSON.stringify({ records: [{ ...usage(5), timestamp: "2001-01-15T10:00:00.000001", prompt_preview: "old" }] }));
+    recordUsage(usage(0.25));
+    recordUsage({ ...usage(0.5), prompt: "x".repeat(80) });
+    expect(getTotalSpent()).toBeCloseTo(5.75);
+    expect(getMonthSpent()).toBeCloseTo(0.75);
+    const last = loadLedger().at(-1)!;
+    expect(last.prompt_preview).toBe("x".repeat(57) + "...");
+    expect(last.timestamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}$/); // local time, no zone, as Python wrote
+    expect(localIso(new Date(2026, 0, 2, 3, 4, 5))).toBe("2026-01-02T03:04:05.000");
+  });
+});
+
+describe("sessions", () => {
+  test("typed text: tool results and injected entries are not prompts", () => {
+    expect(typedText("fix it")).toBe("fix it");
+    expect(typedText([{ type: "text", text: "[note]" }, { type: "text", text: "typed" }])).toBe("typed");
+    expect(typedText([{ type: "image" }])).toBe("(image)");
+    expect(typedText([{ type: "tool_result" }])).toBeNull();
+    expect(typedText("<command-name>/compact</command-name>")).toBeNull();
+    expect(typedText("[Request interrupted by user]")).toBeNull();
+  });
+});
+
+describe("skills", () => {
+  test("reads name and description from frontmatter, else the first prose line", () => {
+    const dir = mkdtempSync(join(tmpdir(), "skill-"));
+    writeFileSync(join(dir, "SKILL.md"), '---\nname: "pretty"\ndescription: Does things\n---\n# Title\n');
+    expect(parseSkillMetadata(dir)).toMatchObject({ name: "pretty", description: "Does things" });
+    writeFileSync(join(dir, "SKILL.md"), "# Title\n\nFirst line of prose.\n");
+    expect(parseSkillMetadata(dir).description).toBe("First line of prose.");
+  });
+});
+
+describe("mcp", () => {
+  test("filters by name and drops disabled servers and bookkeeping keys", () => {
+    const project = mkdtempSync(join(tmpdir(), "proj-"));
+    writeFileSync(join(project, ".mcp.json"), JSON.stringify({ mcpServers: { a: { command: "a" }, b: { command: "b", disabled: true }, c: { url: "http://c" } } }));
+    expect(Object.keys(getActiveMcpServers(null, project))).toEqual(["a", "c"]);
+    expect(Object.keys(getActiveMcpServers(["c"], project))).toEqual(["c"]);
+    expect(getActiveMcpServers(null, project).a).toEqual({ command: "a" });
+  });
+
+  test("a settings file without mcpServers yields only server-shaped entries", () => {
+    const project = mkdtempSync(join(tmpdir(), "proj-"));
+    mkdirSync(join(project, ".claude"));
+    writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: [] }, hooks: {}, srv: { command: "x" } }));
+    expect(Object.keys(discoverAllMcpServers(project))).toEqual(["srv"]);
+  });
+});
+
+describe("agents", () => {
+  test("built-ins, specs and definitions", () => {
+    expect(Object.keys(BUILTIN_AGENTS)).toEqual(["coder", "architect", "reviewer", "tester", "debugger"]);
+    expect(getAgentSpec("reviewer")?.tools).toEqual(["Read", "Grep", "Glob"]);
+    expect(getAgentSpec("nope")).toBeUndefined();
+    const defs = getAgentDefinitions("claude-sonnet-5-5");
+    expect(defs.coder).toMatchObject({ model: "claude-sonnet-5-5", tools: BUILTIN_AGENTS.coder!.tools });
+  });
+
+  test("custom agents: global, then the project's files win", () => {
+    writeFileSync(join(CONFIG_DIR, "agents.json"), JSON.stringify({ devops: { description: "global", prompt: "g" } }));
+    const project = mkdtempSync(join(tmpdir(), "proj-"));
+    mkdirSync(join(project, ".claude-agent"));
+    writeFileSync(join(project, ".claude-agent", "agents.json"), JSON.stringify({ devops: { description: "local", prompt: "l", model: "haiku" } }));
+    expect(loadCustomAgents().devops?.description).toBe("global");
+    expect(loadCustomAgents(project).devops?.description).toBe("local");
+    expect(getAgentDefinitions("m", project).devops).toMatchObject({ model: "haiku", tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"] });
+  });
+});

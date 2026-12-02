@@ -1,0 +1,190 @@
+/** Text renderers shared by the Ink UI and the plain subcommands: markdown, panels, tables, tool lines, diffs. */
+
+import { readFileSync } from "node:fs";
+import chalk, { type ChalkInstance } from "chalk";
+import Table from "cli-table3";
+import { structuredPatch } from "diff";
+import { Marked } from "marked";
+import { markedTerminal } from "marked-terminal";
+import stringWidth from "string-width";
+import wrapAnsi from "wrap-ansi";
+
+export const CLAUDE_ORANGE = "#d77757";
+
+const markdownRenderers = new Map<number, Marked>();
+
+/** Markdown as ANSI text for a terminal this wide; code blocks get syntax colours. */
+export function markdown(text: string, width = process.stdout.columns || 80): string {
+  let marked = markdownRenderers.get(width);
+  if (!marked) {
+    marked = new Marked().use(
+      markedTerminal(
+        {
+          width,
+          reflowText: false,
+          showSectionPrefix: false,
+          emoji: false,
+          tab: 2,
+          heading: chalk.bold,
+          firstHeading: chalk.bold.underline,
+          code: chalk.reset,
+          codespan: chalk.hex("#b1b9f9"),
+          link: chalk.blue,
+          href: chalk.blue.underline,
+        } as any,
+        {},
+      ) as any,
+    );
+    markdownRenderers.set(width, marked);
+  }
+  return (marked.parse(text, { async: false }) as string).replace(/\n+$/, "");
+}
+
+/** The last `rows` lines of text once wrapped to `width`, so a long streaming reply keeps its tail on screen. */
+export function tail(text: string, width: number, rows: number): string {
+  const lines = wrapAnsi(text, Math.max(1, width), { hard: true, trim: false }).split("\n");
+  return lines.slice(-Math.max(1, rows)).join("\n");
+}
+
+/** "Dec 02 13:41" in local time, as strftime("%b %d %H:%M") wrote it. */
+export function shortDate(when: number | Date): string {
+  const d = new Date(when);
+  if (Number.isNaN(d.getTime())) return "-";
+  const month = d.toLocaleString("en-US", { month: "short" });
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${month} ${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+const colorOf = (name: string): ChalkInstance => ((chalk as any)[name] as ChalkInstance) ?? chalk.hex(name);
+
+/** A rounded box around lines, with an optional title and subtitle in the border. */
+export function panel(lines: string[], opts: { title?: string; subtitle?: string; color?: string; padding?: number; columns?: number } = {}): string {
+  const border = colorOf(opts.color ?? "gray");
+  const pad = " ".repeat(opts.padding ?? 1);
+  const room = (opts.columns ?? (process.stdout.columns || 100)) - 2 - pad.length * 2;
+  lines = lines.flatMap((l) => wrapAnsi(l, Math.max(10, room), { hard: true }).split("\n"));
+  const inner = Math.max(...lines.map((l) => stringWidth(l)), stringWidth(opts.title ?? "") + 2, stringWidth(opts.subtitle ?? "") + 2) + pad.length * 2;
+  const edge = (left: string, label: string | undefined, right: string, centered: boolean) => {
+    if (!label) return border(left + "─".repeat(inner) + right);
+    const text = ` ${label} `;
+    const free = inner - stringWidth(text);
+    const before = centered ? Math.floor(free / 2) : 1;
+    return border(left + "─".repeat(before)) + text + border("─".repeat(free - before) + right);
+  };
+  return [
+    edge("╭", opts.title, "╮", false),
+    ...lines.map((l) => border("│") + pad + l + " ".repeat(inner - pad.length * 2 - stringWidth(l)) + pad + border("│")),
+    edge("╰", opts.subtitle, "╯", true),
+  ].join("\n");
+}
+
+/** A titled table with dim borders, as the rich tables of the Python cagent looked; it fits the terminal. */
+export function table(title: string, head: string[], rows: string[][], columns = process.stdout.columns || 100): string {
+  const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
+  const over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns;
+  if (over > 0) {
+    const widest = widths.indexOf(Math.max(...widths));
+    widths[widest] = Math.max(12, widths[widest]! - over);
+  }
+  const t = new Table({
+    head: head.map((h) => chalk.bold.cyan(h)),
+    colWidths: widths,
+    wordWrap: true,
+    style: { head: [], border: [] },
+    chars: { mid: "", "left-mid": "", "mid-mid": "", "right-mid": "" },
+  });
+  t.push(...rows);
+  const body = t
+    .toString()
+    .split("\n")
+    .map((line) => line.replace(/[─│┌┐└┘├┤┬┴┼]+/g, (edge) => chalk.gray(edge)))
+    .join("\n");
+  return `${chalk.italic(title)}\n${body}`;
+}
+
+/** The argument a reader needs to recognise a tool call, as one line. */
+export function toolPreview(args: Record<string, unknown>): string {
+  for (const key of ["command", "file_path", "pattern", "url", "query", "description", "skill", "prompt"]) {
+    const value = args[key];
+    if (value) {
+      const lines = String(value).trim().split("\n");
+      return lines[0] + (lines.length > 1 ? " …" : "");
+    }
+  }
+  return JSON.stringify(args);
+}
+
+export const DIFF_PREVIEW_LINES = 30;
+
+/** An Edit as coloured diff lines with line numbers, like Claude Code's update view, plus its counts. */
+export function editDiff(oldText: string, newText: string, limit = DIFF_PREVIEW_LINES, firstLine = 1): { lines: string[]; added: number; removed: number } {
+  const patch = structuredPatch("a", "b", oldText, newText, "", "", { context: 1 });
+  const shift = firstLine - 1;
+  const lines: string[] = [];
+  let added = 0;
+  let removed = 0;
+  for (const hunk of patch.hunks) {
+    let oldLine = hunk.oldStart + shift;
+    let newLine = hunk.newStart + shift;
+    for (const line of hunk.lines) {
+      const sign = line[0];
+      const body = line.slice(1);
+      if (sign === "-") {
+        removed++;
+        lines.push(chalk.bgHex("#5f1f1f")(`${String(oldLine++).padStart(4)} - ${body}`));
+      } else if (sign === "+") {
+        added++;
+        lines.push(chalk.bgHex("#1f4f2f")(`${String(newLine++).padStart(4)} + ${body}`));
+      }
+      else if (sign === " ") {
+        lines.push(chalk.dim(`${String(newLine++).padStart(4)}   ${body}`));
+        oldLine++;
+      }
+    }
+  }
+  const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`… +${lines.length - limit} lines`)] : lines;
+  return { lines: shown, added, removed };
+}
+
+/** The line where text starts in a file, so a diff of an edited snippet shows the file's line numbers; 1 when unknown. */
+export function lineOf(path: string, text: string): number {
+  try {
+    const content = readFileSync(path, "utf8");
+    const at = text ? content.indexOf(text) : -1;
+    return at < 0 ? 1 : content.slice(0, at).split("\n").length;
+  } catch {
+    return 1;
+  }
+}
+
+export const RESULT_PREVIEW_LINES = 4;
+
+/** A tool result shortened for the ⎿ line under its call. */
+export function resultPreview(name: string, text: string, isError: boolean): string[] {
+  let lines = text.trim() ? text.trim().split("\n") : [];
+  if (name === "Read" && !isError) lines = [`Read ${lines.length} lines`];
+  else if (lines.length > RESULT_PREVIEW_LINES) lines = [...lines.slice(0, RESULT_PREVIEW_LINES), `… +${lines.length - RESULT_PREVIEW_LINES} lines`];
+  return lines.length ? lines : ["(no output)"];
+}
+
+/** Tool result content (a string or a list of blocks) as text. */
+export function resultText(content: unknown): string {
+  if (Array.isArray(content)) return content.map((c) => (c && typeof c === "object" && "text" in c ? String((c as any).text ?? "") : "")).join("\n");
+  return String(content ?? "");
+}
+
+export type TurnCost = { cost_usd: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; duration_ms: number };
+
+export function costLine(usage: TurnCost, sessionSpent?: number): string {
+  const n = (value: number) => value.toLocaleString("en-US");
+  const parts = [`$${usage.cost_usd.toFixed(4)}`, `${n(usage.input_tokens)} in / ${n(usage.output_tokens)} out`];
+  if (usage.cache_read_tokens > 0) parts.push(`${n(usage.cache_read_tokens)} cached`);
+  parts.push(`${(usage.duration_ms / 1000).toFixed(1)}s`);
+  if (sessionSpent !== undefined) parts.push(`session $${sessionSpent.toFixed(4)}`);
+  return `✻ ${parts.join(" · ")}`;
+}
+
+/** 1234 -> 1.2k, as Claude Code's spinner counts tokens. */
+export function shortCount(value: number): string {
+  return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value);
+}

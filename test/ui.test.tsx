@@ -1,0 +1,220 @@
+import { describe, expect, mock, test } from "bun:test";
+import { render } from "ink-testing-library";
+import React, { useState } from "react";
+import { AgentSession } from "../src/agent.ts";
+import { defaultConfig } from "../src/config.ts";
+import { App, askBridge } from "../src/ui/App.tsx";
+import * as ed from "../src/ui/editor.ts";
+import { findInHistory, PromptInput, type PromptKeys } from "../src/ui/PromptInput.tsx";
+import { fakeSdk, result, tick } from "./fake.ts";
+
+const KEYS = { enter: "\r", esc: "\x1b", tab: "\t", shiftTab: "\x1b[Z", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", ctrlC: "\x03", ctrlJ: "\n", optEnter: "\x1b\r", backspace: "\x7f" };
+
+describe("editor", () => {
+  test("inserts, deletes and moves by word and line", () => {
+    let b = ed.insert(ed.empty, "hello world");
+    expect(ed.deleteWordBefore(b)).toEqual({ text: "hello ", cursor: 6 });
+    expect(ed.wordLeft(b).cursor).toBe(6);
+    b = ed.insert(b, "\nsecond");
+    expect(ed.position(b)).toEqual({ row: 1, col: 6, rows: 2 });
+    expect(ed.vertical(b, -1)).toEqual({ text: b.text, cursor: 6 });
+    expect(ed.vertical(b, 1)).toBeNull();
+    expect(ed.lineStart(b).cursor).toBe(12);
+    expect(ed.killToLineStart(b)).toEqual({ text: "hello world\n", cursor: 12 });
+    expect(ed.backspace(ed.at("a😀"))).toEqual({ text: "a", cursor: 1 });
+  });
+
+  test("history search finds the newest match, then older ones", () => {
+    const history = ["git status", "make test", "git push"];
+    expect(findInHistory(history, "git", 0)).toBe("git push");
+    expect(findInHistory(history, "git", 1)).toBe("git status");
+    expect(findInHistory(history, "nope", 0)).toBeUndefined();
+  });
+});
+
+function Harness(props: Partial<PromptKeys> & { suggestion?: string; history?: string[]; initial?: string }) {
+  const [buffer, setBuffer] = useState(ed.at(props.initial ?? ""));
+  const noop = () => {};
+  return (
+    <PromptInput
+      buffer={buffer}
+      setBuffer={setBuffer}
+      placeholder="Try it"
+      suggestion={props.suggestion ?? ""}
+      history={props.history ?? []}
+      source={{ sdkCommands: [], models: [], files: () => ["calc.py", "src/app.ts"] }}
+      isActive
+      width={60}
+      onSubmit={props.onSubmit ?? noop}
+      onCycleMode={props.onCycleMode ?? noop}
+      onRewind={props.onRewind ?? noop}
+      onInterrupt={props.onInterrupt ?? (() => false)}
+      onCtrlC={props.onCtrlC ?? noop}
+      onExit={props.onExit ?? noop}
+      onPasteImage={props.onPasteImage ?? (() => null)}
+      onToggleShortcuts={props.onToggleShortcuts ?? noop}
+    />
+  );
+}
+
+async function type(stdin: { write(s: string): void }, ...chunks: string[]) {
+  for (const chunk of chunks) {
+    stdin.write(chunk);
+    await tick(chunk === KEYS.esc ? 60 : 5); // a lone Esc waits out the escape-sequence timeout
+  }
+}
+
+describe("PromptInput", () => {
+  test("Enter sends; Ctrl+J, Option+Enter and a trailing backslash add lines", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin } = render(<Harness onSubmit={onSubmit} />);
+    await type(stdin, "a", KEYS.ctrlJ, "b", KEYS.optEnter, "c\\", KEYS.enter, "d", KEYS.enter);
+    expect(onSubmit).toHaveBeenCalledWith("a\nb\nc\nd");
+  });
+
+  test("text and Enter arriving in one chunk still sends", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin } = render(<Harness onSubmit={onSubmit} />);
+    await type(stdin, "fix it\r");
+    expect(onSubmit).toHaveBeenCalledWith("fix it");
+  });
+
+  test("Tab or Right on an empty prompt takes the suggestion", async () => {
+    for (const key of [KEYS.tab, KEYS.right]) {
+      const onSubmit = mock((_: string) => {});
+      const { stdin, lastFrame } = render(<Harness suggestion="run the tests" onSubmit={onSubmit} />);
+      expect(lastFrame()).toContain("Try it");
+      await type(stdin, key, KEYS.enter);
+      expect(onSubmit).toHaveBeenCalledWith("run the tests");
+    }
+  });
+
+  test("the / menu shows commands; Enter runs the top match", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin, lastFrame } = render(<Harness onSubmit={onSubmit} />);
+    await type(stdin, "/he");
+    expect(lastFrame()).toContain("Show commands and shortcuts");
+    await type(stdin, KEYS.enter);
+    expect(onSubmit).toHaveBeenCalledWith("/help");
+  });
+
+  test("Enter on an @file picks it without sending", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin, lastFrame } = render(<Harness onSubmit={onSubmit} />);
+    await type(stdin, "read @cal", KEYS.enter);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(lastFrame()).toContain("read @calc.py");
+  });
+
+  test("Esc Esc on an empty prompt opens rewind; with text it clears", async () => {
+    const onRewind = mock(() => {});
+    const { stdin, lastFrame } = render(<Harness onRewind={onRewind} />);
+    await type(stdin, KEYS.esc, KEYS.esc);
+    expect(onRewind).toHaveBeenCalledTimes(1);
+    await type(stdin, "draft", KEYS.esc, KEYS.esc);
+    expect(lastFrame()).not.toContain("draft");
+  });
+
+  test("Esc while Claude works interrupts instead", async () => {
+    const onRewind = mock(() => {});
+    const onInterrupt = mock(() => true);
+    const { stdin } = render(<Harness onRewind={onRewind} onInterrupt={onInterrupt} />);
+    await type(stdin, KEYS.esc, KEYS.esc);
+    expect(onInterrupt).toHaveBeenCalledTimes(2);
+    expect(onRewind).not.toHaveBeenCalled();
+  });
+
+  test("Shift+Tab cycles the mode; Ctrl+V attaches an image", async () => {
+    const onCycleMode = mock(() => {});
+    const { stdin, lastFrame } = render(<Harness onCycleMode={onCycleMode} onPasteImage={() => "[Image #1]"} />);
+    await type(stdin, KEYS.shiftTab, "\x16");
+    expect(onCycleMode).toHaveBeenCalledTimes(1);
+    expect(lastFrame()).toContain("[Image #1]");
+  });
+
+  test("Up and Down browse history, keeping the draft", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin, lastFrame } = render(<Harness history={["one", "two"]} onSubmit={onSubmit} />);
+    await type(stdin, "dr", KEYS.up);
+    expect(lastFrame()).toContain("two");
+    await type(stdin, KEYS.up, KEYS.down, KEYS.down);
+    expect(lastFrame()).toContain("dr");
+    await type(stdin, KEYS.up, KEYS.up, KEYS.enter);
+    expect(onSubmit).toHaveBeenCalledWith("one");
+  });
+
+  test("Ctrl+R searches history", async () => {
+    const onSubmit = mock((_: string) => {});
+    const { stdin } = render(<Harness history={["git status", "make test"]} onSubmit={onSubmit} />);
+    await type(stdin, "\x12", "mak", KEYS.enter);
+    expect(onSubmit).toHaveBeenCalledWith("make test");
+  });
+});
+
+describe("App", () => {
+  function app(reply: Parameters<typeof fakeSdk>[0]) {
+    const sdk = fakeSdk(reply);
+    const bridge = askBridge();
+    const session = new AgentSession({ config: { ...defaultConfig(), claude_settings_path: null }, apiKey: "k", cwd: "/tmp", query: sdk.query, ask: bridge.ask, permissionMode: "ask" });
+    const view = render(<App session={session} bridge={bridge} interactive />);
+    return { sdk, session, ...view };
+  }
+
+  test("a turn shows the prompt, the tool call with its result, the reply and its cost", async () => {
+    const { stdin, lastFrame, frames, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } } as any,
+      { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "calc.py" }] } } as any,
+      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Done **now**." }] } } as any,
+      result({ total_cost_usd: 0.0123 }),
+    ]);
+    await tick(30);
+    await type(stdin, "list files", KEYS.enter);
+    await tick(30);
+    const screen = frames.join("\n");
+    expect(screen).toContain("> list files");
+    expect(screen).toContain("Bash(ls)");
+    expect(screen).toContain("⎿  calc.py");
+    expect(screen).toContain("Done now.");
+    expect(screen).toContain("✻ $0.0123");
+    expect(lastFrame()).toContain("$0.0123 · month");
+    session.close();
+  });
+
+  test("a permission question takes the prompt's place and the answer goes back to Claude", async () => {
+    let decision: any;
+    const { stdin, lastFrame, sdk, session } = app((_, fake) => {
+      void (async () => {
+        decision = await fake.options.canUseTool!("Bash", { command: "rm -rf build", description: "Clean" }, { signal: new AbortController().signal } as any);
+        fake.emit(result());
+      })();
+      return [{ type: "system", subtype: "init", session_id: "s1" } as any];
+    });
+    await tick(30);
+    await type(stdin, "clean up", KEYS.enter);
+    await tick(30);
+    expect(lastFrame()).toContain("Bash command");
+    expect(lastFrame()).toContain("rm -rf build");
+    expect(lastFrame()).toContain("Do you want to proceed?");
+    await type(stdin, "2");
+    await tick(20);
+    expect(decision).toMatchObject({ behavior: "allow", updatedPermissions: [{ rules: [{ toolName: "Bash" }] }] });
+    expect(lastFrame()).not.toContain("Do you want to proceed?");
+    expect(sdk.instances).toHaveLength(1);
+    session.close();
+  });
+
+  test("Esc interrupts a running turn", async () => {
+    const { stdin, sdk, session, lastFrame } = app(() => [{ type: "system", subtype: "init", session_id: "s1" } as any]);
+    await tick(30);
+    await type(stdin, "long job", KEYS.enter);
+    await tick(20);
+    expect(lastFrame()).toContain("esc to interrupt");
+    await type(stdin, KEYS.esc);
+    expect(sdk.instances[0]!.interrupt).toHaveBeenCalledTimes(1);
+    sdk.instances[0]!.emit(result({ subtype: "error_during_execution", errors: [] } as any));
+    await tick(20);
+    expect(lastFrame()).toContain("Interrupted · What should Claude do instead?");
+    session.close();
+  });
+});

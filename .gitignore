@@ -18,3 +18,7 @@ wheels/
 
 # Stray tool output
 undefined/
+
+# Node / Bun
+node_modules/
+dist/

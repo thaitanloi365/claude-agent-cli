@@ -1,0 +1,668 @@
+/** The interactive REPL, laid out like Claude Code: transcript in scrollback, then live work, the prompt and a footer. */
+
+import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
+import chalk from "chalk";
+import { Box, Static, Text, useAnimation, useApp, useInput, useWindowSize } from "ink";
+import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { MissingApiKeyError, type AgentSession } from "../agent.ts";
+import { HISTORY_FILE, resolveModelName } from "../config.ts";
+import { discoverAllMcpServers, renderMcpTable } from "../mcp.ts";
+import { normalizePermissionMode, type Ask, type PermissionChoice, type PermissionRequest } from "../permissions.ts";
+import { costLine, markdown, tail } from "../render.ts";
+import {
+  ALIASES,
+  appendHistory,
+  clipboardImage,
+  COMMANDS,
+  EXAMPLE_PROMPTS,
+  gitLocation,
+  helpTable,
+  isSlashCommand,
+  limitCountdown,
+  listFiles,
+  loadHistory,
+  MODE_LABELS,
+  runShell,
+  sdkCommandNames,
+  SHORTCUTS,
+  type CompletionSource,
+} from "../repl.ts";
+import { getSessions, listPrompts, oneLine, sessionLabel } from "../sessions.ts";
+import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
+import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
+import { BUILTIN_AGENTS } from "../subagents.ts";
+import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
+import { PermissionDialog, PickerDialog } from "./Dialogs.tsx";
+import * as ed from "./editor.ts";
+import { ItemView, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
+import { PromptInput } from "./PromptInput.tsx";
+import type { Option } from "./Select.tsx";
+import { Spinner } from "./Spinner.tsx";
+import { theme } from "./theme.ts";
+
+/** Lets the session ask permission questions through whichever App is on screen. */
+export function askBridge() {
+  let handler: Ask | null = null;
+  return {
+    ask: ((request) => (handler ? handler(request) : Promise.resolve<PermissionChoice>("d"))) as Ask,
+    set(next: Ask | null) {
+      handler = next;
+    },
+  };
+}
+
+type Dialog =
+  | { kind: "permission"; request: PermissionRequest; resolve(choice: PermissionChoice): void }
+  | { kind: "picker"; title: string; options: Option<any>[]; initial?: number; resolve(value: any): void };
+
+const REWIND_LIST = 20; // newest prompts offered; older ones scroll off a small terminal
+const RESUME_LIST = 20;
+const CTRL_C_EXIT_MS = 2000;
+
+export type AppProps = {
+  session: AgentSession;
+  bridge: ReturnType<typeof askBridge>;
+  /** stdin is a terminal: the prompt, dialogs and Esc work. */
+  interactive: boolean;
+  /** One-shot: send this prompt, show the turn, then exit. */
+  once?: string;
+  showThinking?: boolean;
+  onExit?: (result?: SDKResultMessage) => void;
+};
+
+export function App({ session, bridge, interactive, once, showThinking, onExit }: AppProps) {
+  const { exit } = useApp();
+  const { columns, rows } = useWindowSize();
+  const width = Math.max(20, columns);
+
+  const banner: Extract<Item, { kind: "banner" }> = { kind: "banner", model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode, cwd: session.cwd };
+  const [items, setItems] = useState<Entry[]>(once ? [] : [banner]);
+  const [staticKey, setStaticKey] = useState(0);
+  const pending = useRef<ToolEntry[]>([]);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const [live, setLive] = useState<Live>({ text: "", thinking: "" });
+  const [busy, setBusy] = useState(false);
+  const [turnStart, setTurnStart] = useState(Date.now());
+  const [interrupting, setInterrupting] = useState(false);
+  const [status, setStatus] = useState<string | null>(once ? null : "Connecting…");
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [buffer, setBuffer] = useState<ed.Buffer>(ed.empty);
+  const [shortcuts, setShortcuts] = useState(false);
+  const [suggestion, setSuggestion] = useState("");
+  const [mode, setMode] = useState(session.permissionMode);
+  const [model, setModel] = useState(session.model);
+  const [agent, setAgent] = useState(session.agentName);
+  const [branch, setBranch] = useState(() => gitLocation(session.cwd));
+  const [monthSpent, setMonthSpent] = useState(() => getMonthSpent());
+  const [ctrlCAt, setCtrlCAt] = useState(0);
+  const [history, setHistory] = useState(() => loadHistory(HISTORY_FILE));
+  const [hadTurn, setHadTurn] = useState(Boolean(session.resume));
+  const [exiting, setExiting] = useState(false);
+  /** Let the last frame (cost line, no spinner) render before Ink unmounts. */
+  const leave = () => {
+    setExiting(true);
+    setTimeout(() => exit(), 0);
+  };
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const pasted = useRef<string[]>([]); // base64 PNGs from Ctrl+V; the prompt shows each as [Image #N]
+  const interruptRef = useRef(false);
+  const example = useMemo(() => EXAMPLE_PROMPTS[Math.floor(Math.random() * EXAMPLE_PROMPTS.length)]!, []);
+  const modes = useMemo(() => {
+    const cycle = ["default", "acceptEdits", "plan"];
+    if (!cycle.includes(session.permissionMode)) cycle.push(session.permissionMode); // bypass stays only when the session started in it
+    return cycle;
+  }, []);
+
+  const add = (...entries: Entry[]) => setItems((list) => [...list, ...entries]);
+  const note = (text: string, color?: string) => add({ kind: "note", text, color });
+  const fail = (title: string, error: unknown, hint?: string) =>
+    add({ kind: "error", title, message: error instanceof Error ? error.message : String(error), hint });
+
+  // Tool calls wait in the live area until their result arrives, then go to scrollback with it.
+  const finishTool = (id: string, update: Partial<ToolEntry>) => {
+    const index = pending.current.findIndex((e) => e.call.id === id);
+    if (index < 0) return false;
+    const [entry] = pending.current.splice(index, 1);
+    add({ ...entry!, ...update });
+    redraw();
+    return true;
+  };
+
+  const sink = useMemo<Sink>(
+    () => ({
+      commit(item) {
+        if (item.kind === "tool") {
+          if (item.parentId) {
+            const parent = pending.current.find((e) => e.call.id === item.parentId) ?? pending.current[pending.current.length - 1];
+            if (parent) parent.subs.push(item);
+          } else {
+            pending.current.push({ kind: "toolEntry", call: item, subs: [], status: "running" });
+          }
+          return redraw();
+        }
+        if (item.kind === "result" && item.toolUseId) {
+          if (item.parentId) return redraw(); // a subagent's step; its Task shows the count
+          // A call stopped by Esc reads "Interrupted", not the CLI's long note to Claude.
+          const stopped = item.isError && interruptRef.current;
+          if (finishTool(item.toolUseId, stopped ? { status: "stopped" } : { result: item, status: item.isError ? "error" : "done" })) return;
+        }
+        add(item);
+      },
+      live: setLive,
+    }),
+    [],
+  );
+  const builder = useMemo(() => new TranscriptBuilder(sink, showThinking ?? session.config.show_thinking), []);
+
+  const showTurnEnd = (usage: QueryUsage) => {
+    for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+    if (interruptRef.current) note("  ⎿  Interrupted · What should Claude do instead?", theme.error);
+    interruptRef.current = false;
+    setInterrupting(false);
+    add({ kind: "note", text: costLine(usage, once ? undefined : session.sessionSpent), color: theme.secondary });
+    setMonthSpent(getMonthSpent());
+    setBranch(gitLocation(session.cwd));
+    setHadTurn(true);
+  };
+
+  // Wire the session to the screen, and connect.
+  useEffect(() => {
+    bridge.set(
+      (request) =>
+        new Promise<PermissionChoice>((resolve) => {
+          const done = (choice: PermissionChoice) => {
+            request.signal.removeEventListener("abort", cancel);
+            setDialog(null);
+            resolve(choice);
+          };
+          const cancel = () => done("c");
+          request.signal.addEventListener("abort", cancel);
+          setDialog({ kind: "permission", request, resolve: done });
+        }),
+    );
+    session.listener = {
+      message: (msg) => builder.handle(msg),
+      turnEnd: (usage, result) => {
+        showTurnEnd(usage);
+        if (once) {
+          session.close();
+          onExit?.(result);
+          leave();
+        }
+      },
+      busy: (now) => {
+        setBusy(now);
+        if (now) {
+          setTurnStart(Date.now());
+          builder.streamedChars = 0;
+        }
+      },
+      suggestion: setSuggestion,
+      ended: (error) => {
+        builder.endBlocks();
+        if (error) fail("Connection Lost", error, "Your next message reconnects and carries on the conversation.");
+        if (once) {
+          onExit?.(undefined);
+          leave();
+        }
+      },
+    };
+    (async () => {
+      try {
+        if (once) {
+          await session.start();
+          add({ kind: "user", text: once });
+          session.send(once);
+        } else {
+          await session.start();
+          setStatus(null);
+        }
+      } catch (error) {
+        setStatus(null);
+        fail("Connection Error", error, error instanceof MissingApiKeyError ? "Run 'cagent auth login' to save your Anthropic API key." : undefined);
+        if (once) {
+          onExit?.(undefined);
+          leave();
+        }
+      }
+    })();
+    const timer = setInterval(tick, 60_000); // keeps the limit countdown current
+    return () => {
+      clearInterval(timer);
+      bridge.set(null);
+    };
+  }, []);
+
+  const source = useMemo<CompletionSource>(() => {
+    let files: string[] | undefined;
+    return {
+      get sdkCommands() {
+        return session.commands;
+      },
+      get models() {
+        return session.models;
+      },
+      files: () => (files ??= listFiles(session.cwd)),
+    };
+  }, []);
+
+  const pick = <T,>(title: string, options: Option<T>[], initial?: number) =>
+    new Promise<T | null>((resolve) => {
+      setDialog({
+        kind: "picker",
+        title,
+        options,
+        initial,
+        resolve: (value: T | null) => {
+          setDialog(null);
+          resolve(value);
+        },
+      });
+    });
+
+  const withStatus = async <T,>(label: string, work: () => Promise<T>): Promise<T> => {
+    setStatus(label);
+    try {
+      return await work();
+    } finally {
+      setStatus(null);
+    }
+  };
+
+  const quit = () => {
+    session.close();
+    onExit?.(undefined);
+    leave(); // the prompt and footer go; the transcript stays in scrollback
+  };
+
+  async function rewind(): Promise<void> {
+    const id = session.activeSessionId ?? session.resume;
+    const prompts = id ? (await listPrompts(id, session.cwd).catch(() => [])).slice(-REWIND_LIST) : [];
+    if (!prompts.length) return note("Nothing to rewind yet.", theme.secondary);
+    const labels = prompts.map((p) => oneLine(p.text).slice(0, 80));
+    const index = await pick("Rewind to just before:", labels.map((label, i) => ({ value: i, label })), labels.length - 1);
+    if (index === null) return;
+    const what = await pick("Restore:", [
+      { value: "both", label: "Restore code and conversation" },
+      { value: "conversation", label: "Restore conversation" },
+      { value: "code", label: "Restore code" },
+      { value: "cancel", label: "Never mind" },
+    ]);
+    if (!what || what === "cancel") return;
+    const picked = prompts[index]!;
+    const files = what === "both" || what === "code";
+    const conversation = what === "both" || what === "conversation";
+    try {
+      await withStatus("Rewinding…", () => session.rewind(picked.uuid, picked.before, { files, conversation }));
+    } catch (error) {
+      return fail("Rewind Failed", error);
+    }
+    const done = { both: "Code and conversation", conversation: "Conversation", code: "Code" }[what as "both"];
+    note(`${chalk.green(`✔ ${done} restored to just before:`)} ${labels[index]}`);
+    if (files) note("Only edits made with Claude's file tools are undone; Bash changes stay.", theme.secondary);
+    setSuggestion("");
+    if (conversation) setBuffer(ed.at(picked.text));
+  }
+
+  async function resume(id: string): Promise<void> {
+    if (!id) {
+      const current = session.activeSessionId ?? session.resume;
+      const found = (await getSessions(session.cwd, RESUME_LIST + 1)).filter((s) => s.sessionId !== current).slice(0, RESUME_LIST);
+      if (!found.length) return note("No earlier conversations in this folder.", theme.secondary);
+      const picked = await pick("Resume which conversation?", found.map((s) => ({ value: s.sessionId, label: sessionLabel(s) })));
+      if (!picked) return;
+      id = picked;
+    }
+    try {
+      await withStatus("Loading conversation…", () => session.switchSession(id));
+    } catch (error) {
+      return fail("Resume Failed", error);
+    }
+    setSuggestion("");
+    setHadTurn(true);
+    note(`${chalk.green("✔ Resumed")} ${chalk.dim(id)}`);
+    for (const p of (await listPrompts(id, session.cwd).catch(() => [])).slice(-3)) note(`  ❯ ${oneLine(p.text).slice(0, 100)}`, theme.secondary);
+  }
+
+  async function command(cmd: string, arg: string): Promise<boolean> {
+    switch (cmd) {
+      case "/exit":
+        quit();
+        return true;
+      case "/help":
+        add({ kind: "ansi", text: helpTable(session.commands.length) });
+        return true;
+      case "/credits":
+        add({ kind: "ansi", text: creditDashboard() });
+        return true;
+      case "/cost":
+        note(`${chalk.bold("Total spent so far:")} ${chalk.bold.red(`$${getTotalSpent().toFixed(4)}`)}`);
+        return true;
+      case "/skills":
+        add({ kind: "ansi", text: renderSkillsTable(discoverAllSkills(session.cwd)) });
+        return true;
+      case "/mcp":
+        add({ kind: "ansi", text: renderMcpTable(discoverAllMcpServers(session.cwd)) });
+        return true;
+      case "/clear":
+        process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
+        setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
+        setStaticKey((k) => k + 1);
+        return true;
+      case "/model":
+        if (!arg) {
+          note(`${chalk.cyan("Current model:")} ${session.model}`);
+          return true;
+        }
+        try {
+          const next = resolveModelName(arg);
+          await session.setModel(next);
+          setModel(next);
+          note(`${chalk.cyan("Switched model to:")} ${next}`);
+        } catch (error) {
+          fail("Model Switch Failed", error);
+        }
+        return true;
+      case "/agent":
+        if (!arg) {
+          note(`${chalk.cyan("Current agent:")} ${chalk.bold(session.agentName)}`);
+          return true;
+        }
+        if (!(arg in BUILTIN_AGENTS)) {
+          note(`Unknown agent '${arg}'. Available: ${Object.keys(BUILTIN_AGENTS).join(", ")}`, "red");
+          return true;
+        }
+        try {
+          await withStatus("Switching agent…", () => session.switchAgent(arg));
+          setAgent(arg);
+          note(`${chalk.cyan("Switched active agent persona to:")} ${chalk.bold(arg)}`);
+        } catch (error) {
+          fail("Agent Switch Failed", error);
+        }
+        return true;
+      case "/permission":
+        if (!arg) {
+          note(`${chalk.cyan("Current permission mode:")} ${session.permissionMode}`);
+          return true;
+        }
+        try {
+          await session.setPermissionMode(arg);
+          setMode(session.permissionMode);
+          note(`${chalk.cyan("Permission mode updated to:")} ${chalk.bold(session.permissionMode)}`);
+        } catch (error) {
+          note(`Failed to update permission mode: ${error instanceof Error ? error.message : error}`, "red");
+        }
+        return true;
+      case "/rewind":
+        await rewind();
+        return true;
+      case "/resume":
+        await resume(arg);
+        return true;
+      case "/thinking": {
+        const value = arg.toLowerCase();
+        if (["on", "true", "yes", "1", "enable"].includes(value)) {
+          builder.showThinking = true;
+          note("✔ Live reasoning/thinking stream enabled.", "green");
+        } else if (["off", "false", "no", "0", "disable"].includes(value)) {
+          builder.showThinking = false;
+          note("✔ Live reasoning/thinking stream hidden.", "yellow");
+        } else if (value) {
+          note("Invalid argument. Use: /thinking on or /thinking off", "red");
+        } else {
+          note(`${chalk.cyan("Live thinking stream is currently:")} ${builder.showThinking ? chalk.green("enabled") : chalk.yellow("hidden")}`);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function submit(raw: string): Promise<void> {
+    setBuffer(ed.empty);
+    setShortcuts(false);
+    const text = raw.trim();
+    // An image goes only while its placeholder is still in the prompt, as in Claude Code.
+    const images = pasted.current.filter((_, i) => text.includes(`[Image #${i + 1}]`));
+    pasted.current = [];
+    if (!text) return;
+    if (history[history.length - 1] !== raw) {
+      appendHistory(HISTORY_FILE, raw);
+      setHistory((h) => [...h, raw]);
+    }
+
+    if (text.startsWith("!")) {
+      const commandLine = text.slice(1).trim();
+      if (!commandLine) return;
+      const done = await withStatus("Running…", () => runShell(commandLine, session.cwd));
+      add({ kind: "shell", command: commandLine, output: done.output, code: done.code });
+      session.nextNote += done.note;
+      return;
+    }
+
+    if (isSlashCommand(text)) {
+      const [first, ...rest] = text.split(/\s+/);
+      const cmd = ALIASES[first!.toLowerCase()] ?? first!.toLowerCase();
+      if (cmd in COMMANDS) {
+        add({ kind: "user", text });
+        await command(cmd, rest.join(" ").trim());
+        return;
+      }
+      if (!sdkCommandNames(session.commands).has(cmd.slice(1))) {
+        note(`Unknown command '${cmd}'. Type /help for assistance.`, "red");
+        return;
+      }
+      // Anything else is a Claude Code command or skill (/compact, /init, …); Claude runs it.
+    }
+
+    add({ kind: "user", text });
+    setSuggestion("");
+    setHadTurn(true);
+    try {
+      if (!session.connected) await withStatus("Reconnecting…", () => session.restart());
+      session.send(text, images);
+    } catch (error) {
+      fail("Query Failed", error);
+    }
+  }
+
+  const interrupt = (): boolean => {
+    if (!busy) return false;
+    if (!interruptRef.current) {
+      interruptRef.current = true;
+      setInterrupting(true);
+      void session.interrupt();
+    } else {
+      // Claude did not stop: drop the turn so cagent stays usable; the conversation carries on.
+      interruptRef.current = false;
+      setInterrupting(false);
+      builder.endBlocks();
+      for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+      note("Query cancelled.", "yellow");
+      void withStatus("Reconnecting…", () => session.restart()).catch((error) => fail("Reconnect Failed", error));
+    }
+    return true;
+  };
+
+  // Esc and Ctrl+C still interrupt in one-shot mode, where there is no prompt.
+  useInput(
+    (input, key) => {
+      if (key.escape || (key.ctrl && input === "c")) {
+        if (!interrupt() && key.ctrl) quit();
+      }
+    },
+    { isActive: interactive && Boolean(once) && !dialog },
+  );
+
+  const placeholder = suggestion || (!hadTurn ? `Try "${example}"` : "");
+  const liveRows = Math.max(4, rows - 9 - pending.current.length * 2);
+
+  return (
+    <>
+      <Static key={staticKey} items={items}>
+        {(item, i) => (
+          <Box key={i} flexDirection="column" width={width}>
+            <ItemView item={item} width={width} />
+          </Box>
+        )}
+      </Static>
+
+      {pending.current.map((entry) => (
+        <RunningTool key={entry.call.id} entry={entry} />
+      ))}
+
+      {live.thinking ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text color={theme.secondary} italic>
+            ✻ Thinking…
+          </Text>
+          <Box paddingLeft={2}>
+            <Text color={theme.secondary} italic>
+              {tail(live.thinking, width - 2, Math.min(6, liveRows))}
+            </Text>
+          </Box>
+        </Box>
+      ) : null}
+      {live.text ? (
+        <Box marginTop={1}>
+          <Box width={2} flexShrink={0}>
+            <Text>⏺</Text>
+          </Box>
+          <Text>{tail(markdown(live.text, width - 2), width - 2, liveRows)}</Text>
+        </Box>
+      ) : null}
+
+      {busy && !dialog && !exiting ? <Spinner startedAt={turnStart} tokens={Math.round(builder.streamedChars / 4)} interrupting={interrupting} /> : null}
+      {status ? <StatusLine text={status} /> : null}
+
+      {dialog?.kind === "permission" ? <PermissionDialog request={dialog.request} onAnswer={dialog.resolve} /> : null}
+      {dialog?.kind === "picker" ? <PickerDialog title={dialog.title} options={dialog.options} initial={dialog.initial} onPick={dialog.resolve} /> : null}
+
+      {!once && !dialog && interactive && !exiting ? (
+        <Box flexDirection="column" marginTop={1}>
+          <PromptInput
+            buffer={buffer}
+            setBuffer={setBuffer}
+            placeholder={placeholder}
+            suggestion={suggestion}
+            history={history}
+            source={source}
+            isActive={!dialog}
+            width={width}
+            onSubmit={(text) => void submit(text)}
+            onCycleMode={() => {
+              const next = modes[(modes.indexOf(session.permissionMode) + 1) % modes.length] ?? modes[0]!;
+              setMode(next);
+              session.setPermissionMode(next).catch((error) => note(`Failed to update permission mode: ${error?.message ?? error}`, "red"));
+            }}
+            onRewind={() => void rewind()}
+            onInterrupt={interrupt}
+            onCtrlC={() => {
+              if (interrupt()) return;
+              if (Date.now() - ctrlCAt < CTRL_C_EXIT_MS) return quit();
+              setCtrlCAt(Date.now());
+              setTimeout(() => setCtrlCAt(0), CTRL_C_EXIT_MS);
+            }}
+            onExit={quit}
+            onPasteImage={() => {
+              const png = clipboardImage();
+              if (!png) return null;
+              pasted.current.push(png.toString("base64"));
+              return `[Image #${pasted.current.length}]`;
+            }}
+            onToggleShortcuts={setShortcuts}
+          />
+          {shortcuts ? (
+            <Shortcuts />
+          ) : (
+            <Footer
+              mode={mode}
+              model={model}
+              agent={agent}
+              sessionSpent={session.sessionSpent}
+              monthSpent={monthSpent}
+              branch={branch}
+              limit={limitCountdown(session.rateLimit)}
+              hint={ctrlCAt ? "Press Ctrl-C again to exit" : ""}
+              width={width}
+            />
+          )}
+        </Box>
+      ) : null}
+    </>
+  );
+}
+
+function RunningTool({ entry }: { entry: ToolEntry }) {
+  const { frame } = useAnimation({ interval: 500 });
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <ToolLine call={entry.call} dot={<Text color={frame % 2 ? theme.secondary : undefined}>⏺</Text>} />
+      {entry.subs.slice(-3).map((sub) => (
+        <Box key={sub.id} paddingLeft={5}>
+          <ToolLine call={sub} dot={<Text color={theme.secondary}>⎿</Text>} />
+        </Box>
+      ))}
+      {entry.subs.length > 3 ? <Text color={theme.secondary}>{`     +${entry.subs.length - 3} more tool uses`}</Text> : null}
+    </Box>
+  );
+}
+
+function StatusLine({ text }: { text: string }) {
+  const { frame } = useAnimation({ interval: 120 });
+  return (
+    <Box marginTop={1}>
+      <Text color={theme.claude}>{["·", "✢", "✳", "✶", "✻", "✽"][frame % 6]} </Text>
+      <Text color={theme.secondary}>{text}</Text>
+    </Box>
+  );
+}
+
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; branch: string; limit: string; hint: string; width: number }) {
+  const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
+  const right = [resolveModelName(p.model), p.agent, `$${p.sessionSpent.toFixed(4)}`, `month $${p.monthSpent.toFixed(2)}`, p.branch ? `⎇ ${p.branch}` : "", p.limit]
+    .filter(Boolean)
+    .join(" · ");
+  // The hints give way first when the line is too narrow for both sides.
+  const room = p.width - 4 - right.length - label.length - 2;
+  const extra = room >= 39 ? " (shift+tab to cycle) · ? for shortcuts" : room >= 21 ? " (shift+tab to cycle)" : "";
+  return (
+    <Box paddingX={2} width={p.width} justifyContent="space-between">
+      <Box flexShrink={0}>
+        {p.hint ? (
+          <Text color={theme.warning}>{p.hint}</Text>
+        ) : (
+          <Text>
+            <Text color={color ?? theme.secondary}>{label}</Text>
+            <Text color={theme.secondary}>{extra}</Text>
+          </Text>
+        )}
+      </Box>
+      <Box marginLeft={2} flexShrink={1}>
+        <Text color={theme.secondary} wrap="truncate-start">
+          {right}
+        </Text>
+      </Box>
+    </Box>
+  );
+}
+
+function Shortcuts() {
+  const half = Math.ceil(SHORTCUTS.length / 2);
+  const column = (list: [string, string][]) => (
+    <Box flexDirection="column" marginRight={4}>
+      {list.map(([key, desc]) => (
+        <Text key={key} color={theme.secondary}>
+          <Text bold>{key}</Text>
+          {`  ${desc}`}
+        </Text>
+      ))}
+    </Box>
+  );
+  return (
+    <Box paddingX={2} flexWrap="wrap">
+      {column([["/", "commands"], ...SHORTCUTS.slice(0, half)] as [string, string][])}
+      {column(SHORTCUTS.slice(half))}
+    </Box>
+  );
+}
