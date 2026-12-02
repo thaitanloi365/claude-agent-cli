@@ -1,11 +1,13 @@
 /** How each transcript item looks: Claude Code's ⏺ / ⎿ layout. */
 
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
 import { Box, Text } from "ink";
 import React from "react";
 import { editDiff, lineOf, markdown, panel, resultPreview, shownPath, toolPreview } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
-import type { Item } from "../stream.ts";
+import { TranscriptBuilder, type Item } from "../stream.ts";
+import type { Task } from "../tasks.ts";
 import { BILLING_URL } from "../usage.ts";
 import { theme } from "./theme.ts";
 
@@ -120,6 +122,33 @@ export function Banner({ item }: { item: Extract<Item, { kind: "banner" }> }) {
       <Text color={theme.secondary}>/help for help · / commands · @ files · ! shell · shift+tab mode · esc interrupts</Text>
     </Box>
   );
+}
+
+/** A subagent's own conversation as transcript entries, for its read-only view: its prompt, then what it said and did.
+ * `done` can go to scrollback; `open`, from its first call still running, is drawn live until that call ends. */
+export function agentTranscript(task: Task, showThinking: boolean): { done: Entry[]; open: Entry[] } {
+  const entries: Entry[] = task.prompt ? [{ kind: "user", text: task.prompt }] : [];
+  const calls = new Map<string, ToolEntry>();
+  const builder = new TranscriptBuilder(
+    {
+      commit(item) {
+        if (item.kind === "tool") {
+          const entry: ToolEntry = { kind: "toolEntry", call: item, subs: [], status: "running" };
+          calls.set(item.id, entry);
+          entries.push(entry);
+        } else if (item.kind === "result" && item.toolUseId && calls.has(item.toolUseId)) {
+          Object.assign(calls.get(item.toolUseId)!, { result: item, status: item.isError ? "error" : "done" });
+        } else entries.push(item);
+      },
+      live() {},
+    },
+    showThinking,
+  );
+  for (const m of task.messages) builder.handle({ ...m, parent_tool_use_id: null } as SDKMessage); // read as a main thread of its own
+  builder.endBlocks();
+  if (task.status !== "running") for (const e of calls.values()) if (e.status === "running") e.status = "stopped";
+  const cut = entries.findIndex((e) => e.kind === "toolEntry" && e.status === "running");
+  return cut < 0 ? { done: entries, open: [] } : { done: entries.slice(0, cut), open: entries.slice(cut) };
 }
 
 export function ItemView({ item, width }: { item: Entry; width: number }) {

@@ -254,7 +254,7 @@ describe("App", () => {
     expect(plain()).toMatch(/\n    Earlier in this session \(1\)\n  ❯   Wait a bit +general-purpose · started \d+s ago · last active \d+s ago\n  ↑\/↓ to navigate · Enter to view · Esc/);
     await type(stdin, KEYS.enter);
     expect(plain()).toContain("Wait a bit\n  general-purpose · ");
-    expect(plain()).toContain("← to go back · Enter/Space to close");
+    expect(plain()).toContain("← to go back · f to foreground · Enter/Space to close");
     await type(stdin, KEYS.left, KEYS.up, KEYS.enter);
     expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand");
     session.close();
@@ -280,6 +280,49 @@ describe("App", () => {
     expect(plain).toContain("ask before tools · 1 shell · ↓ to manage");
     expect(plain).toMatch(/⏺ main\n  ◯ general-purpose  waiting on 1 shell · Wait a bit · since \d{1,2}:\d\d [AP]M *\n?$/);
     expect(plain).not.toContain("finished");
+    session.close();
+  });
+
+  test("f on an agent shows its own conversation in place of main, read-only; ← brings main back", async () => {
+    const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };
+    const sub = (content: any[], type = "assistant") => ({ type, parent_tool_use_id: "t2", message: { content } }) as any;
+    const { stdin, lastFrame, frames, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t2", name: "Agent", input: { description: "Wait a bit", run_in_background: true } }] } } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [agent] } as any,
+      { type: "system", subtype: "task_started", ...agent, tool_use_id: "t2", is_backgrounded: true, prompt: "Run sleep 15, then reply done." } as any,
+      { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "Async agent launched successfully." }] } } as any,
+      sub([{ type: "text", text: "Starting the sleep." }, { type: "tool_use", id: "t3", name: "Bash", input: { command: "sleep 15" } }]),
+      sub([{ type: "tool_result", tool_use_id: "t3", content: "slept" }], "user"),
+      sub([{ type: "tool_use", id: "t4", name: "Bash", input: { command: "echo still going" } }]),
+      result(),
+    ]);
+    await tick(30);
+    await type(stdin, "go", KEYS.enter);
+    await tick(50);
+    await type(stdin, KEYS.down, KEYS.enter); // the only task opens at once
+    await tick(20);
+    const plain = () => stripVTControlCharacters(lastFrame()!);
+    expect(plain()).toContain("← to go back · x to stop · f to foreground · Enter/Space to close · Esc to close");
+    await type(stdin, "f");
+    await tick(150);
+    const clear = "\x1b[2J\x1b[3J\x1b[H";
+    const drawn = () => stripVTControlCharacters(frames.slice(frames.lastIndexOf(clear)).join("\n"));
+    expect(drawn()).toContain("> Run sleep 15, then reply done.");
+    expect(drawn()).toContain("⏺ Starting the sleep.");
+    expect(drawn()).toMatch(/Bash\(sleep 15\)\n  ⎿  slept/);
+    expect(drawn()).not.toContain("> go"); // main's transcript is off the screen
+    expect(plain()).toContain("Bash(echo still going)"); // still running: drawn live, not in scrollback yet
+    expect(plain()).toContain('Viewing "Wait a bit" · ← to return to main');
+    expect(plain()).toMatch(/◯ main\n  ⏺ general-purpose  Wait a bit/);
+    await type(stdin, "x"); // typing does nothing here: the view is read-only
+    expect(plain()).toContain('Viewing "Wait a bit"');
+    await type(stdin, KEYS.left);
+    await tick(150);
+    expect(drawn()).toContain("> go");
+    expect(drawn()).not.toContain("> Run sleep 15");
+    expect(plain()).toMatch(/⏺ main\n  ◯ general-purpose  Wait a bit/);
+    expect(plain()).not.toContain("Viewing");
     session.close();
   });
 

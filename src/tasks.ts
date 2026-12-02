@@ -27,6 +27,8 @@ export type Task = {
   toolUses: number;
   steps: string[]; // a subagent's tool calls, "Bash(sleep 60)"
   inFlight: Map<string, string>; // a subagent's tool calls still waiting for their result: id to tool name
+  // shortcut: kept for the whole session so f can show any agent; cap it if long sessions run many large agents.
+  messages: SDKMessage[]; // a subagent's own conversation, as the SDK sent it
 };
 
 const STATUS: Record<string, TaskStatus> = { completed: "completed", failed: "failed", killed: "stopped", stopped: "stopped" };
@@ -73,7 +75,7 @@ export class Tasks {
   private task(id: string): Task {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: new Map() };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: new Map(), messages: [] };
       this.all.set(id, t);
     }
     return t;
@@ -123,6 +125,7 @@ export class Tasks {
   handle(msg: SDKMessage): string | null {
     const m = msg as any;
     const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : undefined;
+    if (parent && (m.type === "assistant" || m.type === "user")) parent.messages.push(msg);
     if (m.type === "assistant") {
       for (const b of m.message?.content ?? []) {
         if (b.type !== "tool_use") continue;

@@ -35,7 +35,7 @@ import { duration, taskLabel, Tasks, type Task } from "../tasks.ts";
 import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
 import { PermissionDialog, PickerDialog, TasksDialog } from "./Dialogs.tsx";
 import * as ed from "./editor.ts";
-import { ItemView, plural, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
+import { agentTranscript, ItemView, plural, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
 import { PromptInput } from "./PromptInput.tsx";
 import type { Option } from "./Select.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -116,6 +116,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const [shortcuts, setShortcuts] = useState(false);
   const tasks = useMemo(() => new Tasks(), []);
   const [tasksFocus, setTasksFocus] = useState(false); // ↓ from the prompt selects the footer's task count
+  const [viewing, setViewing] = useState<string | null>(null); // a subagent shown in place of the main transcript (f)
   const [suggestion, setSuggestion] = useState("");
   const [mode, setMode] = useState(session.permissionMode);
   const [model, setModel] = useState(session.model);
@@ -216,7 +217,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         builder.handle(msg);
         const ended = tasks.handle(msg);
         if (ended) add({ kind: "note", text: `⏺ ${ended}` });
-        if (msg.type === "system" && /^(task_|background_tasks)/.test((msg as any).subtype)) redraw();
+        if ((msg.type === "system" && /^(task_|background_tasks)/.test((msg as any).subtype)) || (msg as any).parent_tool_use_id) redraw();
       },
       turnEnd: (usage, result) => {
         showTurnEnd(usage);
@@ -542,6 +543,24 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const liveRows = Math.max(4, rows - 9 - pending.current.length * 2);
   const background = tasks.background;
   const focused = tasksFocus && background.length > 0 && !dialog;
+  const viewed = viewing ? tasks.get(viewing) : undefined;
+  const agentView = useMemo(
+    () => (viewed ? agentTranscript(viewed, showThinking ?? session.config.show_thinking) : null),
+    [viewed, viewed?.messages.length, viewed?.status],
+  );
+  /** Show a subagent's conversation instead of the main one, or the main one again: the scrollback is drawn anew. */
+  const view = (id: string | null) => {
+    setDialog(null);
+    setViewing(id);
+    reprint();
+  };
+  useInput(
+    (_, key) => {
+      if (key.leftArrow || key.escape) view(null);
+      else if (key.downArrow && background.length) setTasksFocus(true);
+    },
+    { isActive: interactive && Boolean(viewed) && !dialog && !focused },
+  );
   useInput(
     (_, key) => {
       if (key.downArrow) return;
@@ -553,7 +572,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
 
   return (
     <>
-      <Static key={staticKey} items={items}>
+      <Static key={staticKey} items={agentView?.done ?? items}>
         {(item, i) => (
           <Box key={i} flexDirection="column" width={width}>
             <ItemView item={item} width={width} />
@@ -561,11 +580,12 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         )}
       </Static>
 
-      {pending.current.map((entry) => (
-        <RunningTool key={entry.call.id} entry={entry} />
-      ))}
+      {agentView?.open.map((entry, i) =>
+        entry.kind === "toolEntry" ? <RunningTool key={entry.call.id} entry={entry} /> : <ItemView key={i} item={entry} width={width} />,
+      )}
+      {agentView ? null : pending.current.map((entry) => <RunningTool key={entry.call.id} entry={entry} />)}
 
-      {live.thinking ? (
+      {agentView ? null : live.thinking ? (
         <Box flexDirection="column" marginTop={1}>
           <Text color={theme.secondary} italic>
             ✻ Thinking…
@@ -577,7 +597,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
           </Box>
         </Box>
       ) : null}
-      {live.text ? (
+      {!agentView && live.text ? (
         <Box marginTop={1}>
           <Box width={2} flexShrink={0}>
             <Text>⏺</Text>
@@ -586,7 +606,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         </Box>
       ) : null}
 
-      {busy && !dialog && !exiting ? <Spinner startedAt={turnStart} tokens={Math.round(builder.streamedChars / 4)} interrupting={interrupting} /> : null}
+      {busy && !agentView && !dialog && !exiting ? <Spinner startedAt={turnStart} tokens={Math.round(builder.streamedChars / 4)} interrupting={interrupting} /> : null}
       {status ? <StatusLine text={status} /> : null}
 
       {dialog?.kind === "permission" ? <PermissionDialog request={dialog.request} onAnswer={dialog.resolve} /> : null}
@@ -595,49 +615,57 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         <TasksDialog
           tasks={tasks}
           onStop={(id) => void session.stopTask(id).catch((error) => note(`Failed to stop the task: ${error?.message ?? error}`, "red"))}
+          onForeground={view}
           onClose={() => setDialog(null)}
         />
       ) : null}
 
       {!once && !dialog && interactive && !exiting ? (
         <Box flexDirection="column" marginTop={1}>
-          <PromptInput
-            buffer={buffer}
-            setBuffer={setBuffer}
-            placeholder={placeholder}
-            suggestion={suggestion}
-            history={history}
-            source={source}
-            isActive={!dialog && !focused}
-            width={width}
-            onDownPastEnd={() => {
-              if (!background.length) return false;
-              setTasksFocus(true);
-              return true;
-            }}
-            onSubmit={(text) => void submit(text)}
-            onCycleMode={() => {
-              const next = modes[(modes.indexOf(session.permissionMode) + 1) % modes.length] ?? modes[0]!;
-              setMode(next);
-              session.setPermissionMode(next).catch((error) => note(`Failed to update permission mode: ${error?.message ?? error}`, "red"));
-            }}
-            onRewind={() => void rewind()}
-            onInterrupt={interrupt}
-            onCtrlC={() => {
-              if (interrupt()) return;
-              if (Date.now() - ctrlCAt < CTRL_C_EXIT_MS) return quit();
-              setCtrlCAt(Date.now());
-              setTimeout(() => setCtrlCAt(0), CTRL_C_EXIT_MS);
-            }}
-            onExit={quit}
-            onPasteImage={() => {
-              const png = clipboardImage();
-              if (!png) return null;
-              pasted.current.push(png.toString("base64"));
-              return `[Image #${pasted.current.length}]`;
-            }}
-            onToggleShortcuts={setShortcuts}
-          />
+          {viewed ? (
+            // Read-only: the SDK has no way to send a message to a subagent.
+            <Box borderStyle="round" borderColor={theme.subtle} paddingX={1} width={width}>
+              <Text color={theme.secondary} wrap="truncate-end">{`Viewing "${viewed.description}" · ← to return to main`}</Text>
+            </Box>
+          ) : (
+            <PromptInput
+              buffer={buffer}
+              setBuffer={setBuffer}
+              placeholder={placeholder}
+              suggestion={suggestion}
+              history={history}
+              source={source}
+              isActive={!dialog && !focused}
+              width={width}
+              onDownPastEnd={() => {
+                if (!background.length) return false;
+                setTasksFocus(true);
+                return true;
+              }}
+              onSubmit={(text) => void submit(text)}
+              onCycleMode={() => {
+                const next = modes[(modes.indexOf(session.permissionMode) + 1) % modes.length] ?? modes[0]!;
+                setMode(next);
+                session.setPermissionMode(next).catch((error) => note(`Failed to update permission mode: ${error?.message ?? error}`, "red"));
+              }}
+              onRewind={() => void rewind()}
+              onInterrupt={interrupt}
+              onCtrlC={() => {
+                if (interrupt()) return;
+                if (Date.now() - ctrlCAt < CTRL_C_EXIT_MS) return quit();
+                setCtrlCAt(Date.now());
+                setTimeout(() => setCtrlCAt(0), CTRL_C_EXIT_MS);
+              }}
+              onExit={quit}
+              onPasteImage={() => {
+                const png = clipboardImage();
+                if (!png) return null;
+                pasted.current.push(png.toString("base64"));
+                return `[Image #${pasted.current.length}]`;
+              }}
+              onToggleShortcuts={setShortcuts}
+            />
+          )}
           {shortcuts ? (
             <Shortcuts />
           ) : (
@@ -650,8 +678,9 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               cwd={session.cwd}
               count={background.length ? taskLabel(background) : ""}
               focused={focused}
-              agents={[...background.filter((t) => t.type === "local_agent"), ...tasks.held]}
+              agents={[...new Set([...background.filter((t) => t.type === "local_agent"), ...tasks.held, ...(viewed ? [viewed] : [])])]}
               tasks={tasks}
+              viewing={viewing}
               branch={branch}
               limit={limitCountdown(session.rateLimit)}
               hint={ctrlCAt ? "Press Ctrl-C again to exit" : ""}
@@ -690,7 +719,7 @@ function StatusLine({ text }: { text: string }) {
 }
 
 /** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; count: string; focused: boolean; agents: Task[]; tasks: Tasks; branch: string; limit: string; hint: string; width: number }) {
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; count: string; focused: boolean; agents: Task[]; tasks: Tasks; viewing: string | null; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
   const parts: [string, string][] = [
@@ -735,7 +764,7 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
           )}
         </Text>
       )}
-      {p.agents.length ? <AgentRows agents={p.agents} tasks={p.tasks} width={p.width - 4} /> : null}
+      {p.agents.length ? <AgentRows agents={p.agents} tasks={p.tasks} viewing={p.viewing} width={p.width - 4} /> : null}
     </Box>
   );
 }
@@ -743,19 +772,20 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
 /** Under the footer while subagents run in the background: the main thread, then each agent with its time and tokens,
  * "waiting" while it only waits on subagents of its own, or what it waits on once its turn has ended
  * ("waiting on 1 shell · Wait a bit · since 1:24 AM"). */
-function AgentRows({ agents, tasks, width }: { agents: Task[]; tasks: Tasks; width: number }) {
+function AgentRows({ agents, tasks, viewing, width }: { agents: Task[]; tasks: Tasks; viewing: string | null; width: number }) {
   useAnimation({ interval: 1000 });
   // shortcut: the time of day only, as Claude Code shows it for today; a wait from an earlier day shows no date.
   const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return (
     <>
-      <Text bold>⏺ main</Text>
+      {/* ⏺ marks what the screen shows: main, or the agent opened with f */}
+      <Text bold={!viewing} color={viewing ? theme.secondary : undefined}>{`${viewing ? "◯" : "⏺"} main`}</Text>
       {agents.map((t) => {
         const waiting = tasks.waitingOn(t);
         const what = waiting ? `${waiting.label} · ${t.description} · since ${clock(waiting.since)}` : t.summary || t.description;
         return (
           <Box key={t.id} width={width} justifyContent="space-between">
-            <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${what}`}</Text>
+            <Text bold={t.id === viewing} color={t.id === viewing ? undefined : theme.secondary} wrap="truncate-end">{`${t.id === viewing ? "⏺" : "◯"} ${t.subagentType || "agent"}  ${what}`}</Text>
             {waiting ? null : (
               <Box flexShrink={0} marginLeft={2}>
                 <Text color={theme.secondary}>

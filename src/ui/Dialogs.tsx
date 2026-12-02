@@ -120,7 +120,7 @@ const runtime = (t: Task) => duration((t.endedAt || Date.now()) - t.startedAt);
 const taskName = (t: Task) => (isAgent(t) ? t.description : t.command || t.description);
 
 /** Claude Code's Background dialog (↓ then Enter): shells and subagents running in the background; Enter shows one. */
-export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: (id: string) => void; onClose: () => void }) {
+export function TasksDialog({ tasks, onStop, onForeground, onClose }: { tasks: Tasks; onStop: (id: string) => void; onForeground: (id: string) => void; onClose: () => void }) {
   useAnimation({ interval: 1000 }); // runtimes and output stay current
   const shells = tasks.background.filter((t) => !isAgent(t));
   const agents = tasks.background.filter(isAgent);
@@ -139,6 +139,7 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
     if (shown) {
       if (key.leftArrow) setOpen(null);
       else if (input === "x" && shown.status === "running") onStop(shown.id);
+      else if (input === "f" && isAgent(shown)) onForeground(shown.id);
       else if (key.return || input === " ") onClose();
       return;
     }
@@ -202,7 +203,7 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
             </Box>
           </>
         )}
-        {hint(`← to go back${stop} · Enter/Space to close · Esc to close`)}
+        {hint(`← to go back${stop}${isAgent(shown) ? " · f to foreground" : ""} · Enter/Space to close · Esc to close`)}
       </Box>
     );
   }

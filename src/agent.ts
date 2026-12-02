@@ -240,6 +240,7 @@ export class AgentSession {
     options.enableFileCheckpointing = true; // lets rewind undo Claude's file edits
     // A short line on what each subagent is doing, for its footer row as in Claude Code; CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1 turns it off.
     options.agentProgressSummaries = true;
+    options.forwardSubagentText = true; // a subagent's own replies too, for its read-only view (f in the Background list)
     options.resumeSessionAt = this.resumeAt ?? undefined;
     this.resumeAt = null;
     if (promptSuggestionsEnabled(this.config)) {

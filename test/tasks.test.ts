@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resultPreview } from "../src/render.ts";
 import { duration, tailFile, taskLabel, Tasks } from "../src/tasks.ts";
+import { agentTranscript } from "../src/ui/ItemView.tsx";
 
 const sys = (subtype: string, fields: Record<string, unknown>) => ({ type: "system", subtype, ...fields }) as any;
 const call = (id: string, name: string, input: Record<string, unknown>, parent: string | null = null) =>
@@ -109,6 +110,22 @@ describe("Tasks", () => {
     expect(tasks.idle(a1)).toBe(true);
     feed(result("t6"));
     expect(tasks.idle(a1)).toBe(false);
+  });
+
+  test("an agent's own conversation becomes its transcript; a call still running stays live until the agent ends", () => {
+    const tasks = new Tasks();
+    const { feed } = recorded(tasks); // a1 called Bash t3
+    feed({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: "t3", content: "" }] } });
+    feed({ type: "assistant", parent_tool_use_id: "t2", message: { content: [{ type: "text", text: "Now the second one." }] } });
+    feed(call("t9", "Bash", { command: "sleep 99" }, "t2"));
+    const a1 = tasks.get("a1")!;
+    let view = agentTranscript(a1, true);
+    expect(view.done.map((e) => e.kind)).toEqual(["user", "toolEntry", "assistant"]);
+    expect(view.open.map((e) => e.kind === "toolEntry" && [e.call.name, e.status])).toEqual([["Bash", "running"]]);
+    feed(sys("task_notification", { task_id: "a1", status: "stopped", summary: "", usage: { total_tokens: 1, tool_uses: 2, duration_ms: 1000 } }));
+    view = agentTranscript(a1, true);
+    expect(view.open).toEqual([]);
+    expect(view.done.at(-1)).toMatchObject({ kind: "toolEntry", status: "stopped" });
   });
 
   test("a stopped agent says so; a lost connection empties the list", () => {

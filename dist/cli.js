@@ -881,6 +881,7 @@ var AgentSession = class {
     });
     options.enableFileCheckpointing = true;
     options.agentProgressSummaries = true;
+    options.forwardSubagentText = true;
     options.resumeSessionAt = this.resumeAt ?? void 0;
     this.resumeAt = null;
     if (promptSuggestionsEnabled(this.config)) {
@@ -1597,7 +1598,7 @@ var Tasks = class {
   task(id) {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: /* @__PURE__ */ new Map() };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: /* @__PURE__ */ new Map(), messages: [] };
       this.all.set(id, t);
     }
     return t;
@@ -1639,6 +1640,7 @@ var Tasks = class {
   handle(msg) {
     const m = msg;
     const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : void 0;
+    if (parent && (m.type === "assistant" || m.type === "user")) parent.messages.push(msg);
     if (m.type === "assistant") {
       for (const b of m.message?.content ?? []) {
         if (b.type !== "tool_use") continue;
@@ -1809,6 +1811,33 @@ function Banner({ item }) {
     /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: "/help for help \xB7 / commands \xB7 @ files \xB7 ! shell \xB7 shift+tab mode \xB7 esc interrupts" })
   ] });
 }
+function agentTranscript(task, showThinking) {
+  const entries2 = task.prompt ? [{ kind: "user", text: task.prompt }] : [];
+  const calls = /* @__PURE__ */ new Map();
+  const builder = new TranscriptBuilder(
+    {
+      commit(item) {
+        if (item.kind === "tool") {
+          const entry = { kind: "toolEntry", call: item, subs: [], status: "running" };
+          calls.set(item.id, entry);
+          entries2.push(entry);
+        } else if (item.kind === "result" && item.toolUseId && calls.has(item.toolUseId)) {
+          Object.assign(calls.get(item.toolUseId), { result: item, status: item.isError ? "error" : "done" });
+        } else entries2.push(item);
+      },
+      live() {
+      }
+    },
+    showThinking
+  );
+  for (const m of task.messages) builder.handle({ ...m, parent_tool_use_id: null });
+  builder.endBlocks();
+  if (task.status !== "running") {
+    for (const e of calls.values()) if (e.status === "running") e.status = "stopped";
+  }
+  const cut = entries2.findIndex((e) => e.kind === "toolEntry" && e.status === "running");
+  return cut < 0 ? { done: entries2, open: [] } : { done: entries2.slice(0, cut), open: entries2.slice(cut) };
+}
 function ItemView({ item, width }) {
   switch (item.kind) {
     case "banner":
@@ -1959,7 +1988,7 @@ function PickerDialog({
 var isAgent = (t) => t.type === "local_agent";
 var runtime = (t) => duration((t.endedAt || Date.now()) - t.startedAt);
 var taskName = (t) => isAgent(t) ? t.description : t.command || t.description;
-function TasksDialog({ tasks, onStop, onClose }) {
+function TasksDialog({ tasks, onStop, onForeground, onClose }) {
   useAnimation({ interval: 1e3 });
   const shells = tasks.background.filter((t) => !isAgent(t));
   const agents = tasks.background.filter(isAgent);
@@ -1977,6 +2006,7 @@ function TasksDialog({ tasks, onStop, onClose }) {
     if (shown) {
       if (key.leftArrow) setOpen(null);
       else if (input === "x" && shown.status === "running") onStop(shown.id);
+      else if (input === "f" && isAgent(shown)) onForeground(shown.id);
       else if (key.return || input === " ") onClose();
       return;
     }
@@ -2018,7 +2048,7 @@ function TasksDialog({ tasks, onStop, onClose }) {
           /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: shown.outputFile && tailFile(shown.outputFile) || "No output yet" })
         ] })
       ] }),
-      hint(`\u2190 to go back${stop} \xB7 Enter/Space to close \xB7 Esc to close`)
+      hint(`\u2190 to go back${stop}${isAgent(shown) ? " \xB7 f to foreground" : ""} \xB7 Enter/Space to close \xB7 Esc to close`)
     ] });
   }
   const nameWidth = Math.min(40, Math.max(0, ...[...rows, ...expanded ? earlier : []].map((t) => taskName(t).length)));
@@ -2440,6 +2470,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const [shortcuts, setShortcuts] = useState4(false);
   const tasks = useMemo3(() => new Tasks(), []);
   const [tasksFocus, setTasksFocus] = useState4(false);
+  const [viewing, setViewing] = useState4(null);
   const [suggestion, setSuggestion] = useState4("");
   const [mode, setMode] = useState4(session.permissionMode);
   const [model, setModel] = useState4(session.model);
@@ -2529,7 +2560,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         builder.handle(msg);
         const ended = tasks.handle(msg);
         if (ended) add({ kind: "note", text: `\u23FA ${ended}` });
-        if (msg.type === "system" && /^(task_|background_tasks)/.test(msg.subtype)) redraw();
+        if (msg.type === "system" && /^(task_|background_tasks)/.test(msg.subtype) || msg.parent_tool_use_id) redraw();
       },
       turnEnd: (usage, result) => {
         showTurnEnd(usage);
@@ -2836,6 +2867,23 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const liveRows = Math.max(4, rows - 9 - pending.current.length * 2);
   const background = tasks.background;
   const focused = tasksFocus && background.length > 0 && !dialog;
+  const viewed = viewing ? tasks.get(viewing) : void 0;
+  const agentView = useMemo3(
+    () => viewed ? agentTranscript(viewed, showThinking ?? session.config.show_thinking) : null,
+    [viewed, viewed?.messages.length, viewed?.status]
+  );
+  const view = (id) => {
+    setDialog(null);
+    setViewing(id);
+    reprint();
+  };
+  useInput4(
+    (_, key) => {
+      if (key.leftArrow || key.escape) view(null);
+      else if (key.downArrow && background.length) setTasksFocus(true);
+    },
+    { isActive: interactive && Boolean(viewed) && !dialog && !focused }
+  );
   useInput4(
     (_, key) => {
       if (key.downArrow) return;
@@ -2845,17 +2893,20 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     { isActive: interactive && focused }
   );
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
-    /* @__PURE__ */ jsx6(Static, { items, children: (item, i) => /* @__PURE__ */ jsx6(Box6, { flexDirection: "column", width, children: /* @__PURE__ */ jsx6(ItemView, { item, width }) }, i) }, staticKey),
-    pending.current.map((entry) => /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id)),
-    live.thinking ? /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", marginTop: 1, children: [
+    /* @__PURE__ */ jsx6(Static, { items: agentView?.done ?? items, children: (item, i) => /* @__PURE__ */ jsx6(Box6, { flexDirection: "column", width, children: /* @__PURE__ */ jsx6(ItemView, { item, width }) }, i) }, staticKey),
+    agentView?.open.map(
+      (entry, i) => entry.kind === "toolEntry" ? /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id) : /* @__PURE__ */ jsx6(ItemView, { item: entry, width }, i)
+    ),
+    agentView ? null : pending.current.map((entry) => /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id)),
+    agentView ? null : live.thinking ? /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", marginTop: 1, children: [
       /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, italic: true, children: "\u273B Thinking\u2026" }),
       /* @__PURE__ */ jsx6(Box6, { paddingLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, italic: true, children: tail(live.thinking, width - 2, Math.min(6, liveRows)) }) })
     ] }) : null,
-    live.text ? /* @__PURE__ */ jsxs6(Box6, { marginTop: 1, children: [
+    !agentView && live.text ? /* @__PURE__ */ jsxs6(Box6, { marginTop: 1, children: [
       /* @__PURE__ */ jsx6(Box6, { width: 2, flexShrink: 0, children: /* @__PURE__ */ jsx6(Text6, { children: "\u23FA" }) }),
       /* @__PURE__ */ jsx6(Text6, { children: tail(markdown(live.text, width - 2), width - 2, liveRows) })
     ] }) : null,
-    busy && !dialog && !exiting ? /* @__PURE__ */ jsx6(Spinner, { startedAt: turnStart, tokens: Math.round(builder.streamedChars / 4), interrupting }) : null,
+    busy && !agentView && !dialog && !exiting ? /* @__PURE__ */ jsx6(Spinner, { startedAt: turnStart, tokens: Math.round(builder.streamedChars / 4), interrupting }) : null,
     status ? /* @__PURE__ */ jsx6(StatusLine, { text: status }) : null,
     dialog?.kind === "permission" ? /* @__PURE__ */ jsx6(PermissionDialog, { request: dialog.request, onAnswer: dialog.resolve }) : null,
     dialog?.kind === "picker" ? /* @__PURE__ */ jsx6(PickerDialog, { title: dialog.title, options: dialog.options, initial: dialog.initial, onPick: dialog.resolve }) : null,
@@ -2864,11 +2915,15 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
       {
         tasks,
         onStop: (id) => void session.stopTask(id).catch((error) => note(`Failed to stop the task: ${error?.message ?? error}`, "red")),
+        onForeground: view,
         onClose: () => setDialog(null)
       }
     ) : null,
     !once && !dialog && interactive && !exiting ? /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", marginTop: 1, children: [
-      /* @__PURE__ */ jsx6(
+      viewed ? (
+        // Read-only: the SDK has no way to send a message to a subagent.
+        /* @__PURE__ */ jsx6(Box6, { borderStyle: "round", borderColor: theme.subtle, paddingX: 1, width, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `Viewing "${viewed.description}" \xB7 \u2190 to return to main` }) })
+      ) : /* @__PURE__ */ jsx6(
         PromptInput,
         {
           buffer,
@@ -2919,8 +2974,9 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           cwd: session.cwd,
           count: background.length ? taskLabel(background) : "",
           focused,
-          agents: [...background.filter((t) => t.type === "local_agent"), ...tasks.held],
+          agents: [.../* @__PURE__ */ new Set([...background.filter((t) => t.type === "local_agent"), ...tasks.held, ...viewed ? [viewed] : []])],
           tasks,
+          viewing,
           branch,
           limit: limitCountdown(session.rateLimit),
           hint: ctrlCAt ? "Press Ctrl-C again to exit" : "",
@@ -2974,19 +3030,19 @@ function Footer(p) {
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: p.focused ? " \xB7 enter to view tasks" : " \xB7 \u2193 to manage" })
       ] }) : /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: extra })
     ] }),
-    p.agents.length ? /* @__PURE__ */ jsx6(AgentRows, { agents: p.agents, tasks: p.tasks, width: p.width - 4 }) : null
+    p.agents.length ? /* @__PURE__ */ jsx6(AgentRows, { agents: p.agents, tasks: p.tasks, viewing: p.viewing, width: p.width - 4 }) : null
   ] });
 }
-function AgentRows({ agents, tasks, width }) {
+function AgentRows({ agents, tasks, viewing, width }) {
   useAnimation3({ interval: 1e3 });
   const clock = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
-    /* @__PURE__ */ jsx6(Text6, { bold: true, children: "\u23FA main" }),
+    /* @__PURE__ */ jsx6(Text6, { bold: !viewing, color: viewing ? theme.secondary : void 0, children: `${viewing ? "\u25EF" : "\u23FA"} main` }),
     agents.map((t) => {
       const waiting = tasks.waitingOn(t);
       const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.summary || t.description;
       return /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
-        /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `\u25EF ${t.subagentType || "agent"}  ${what}` }),
+        /* @__PURE__ */ jsx6(Text6, { bold: t.id === viewing, color: t.id === viewing ? void 0 : theme.secondary, wrap: "truncate-end", children: `${t.id === viewing ? "\u23FA" : "\u25EF"} ${t.subagentType || "agent"}  ${what}` }),
         waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: tasks.idle(t) ? "waiting" : `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
       ] }, t.id);
     })
