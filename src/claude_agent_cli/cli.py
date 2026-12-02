@@ -7,13 +7,13 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Annotated, Any, List, Optional
 
 import typer
 from rich.table import Table
 from typer.core import TyperGroup
 
-from claude_agent_cli.agent import MissingApiKeyError, run_single_turn
+from claude_agent_cli.agent import OUTPUT_FORMATS, MissingApiKeyError, run_single_turn
 from claude_agent_cli.config import (
     CagentConfig,
     detect_claude_cli_defaults,
@@ -80,6 +80,75 @@ def _parse_filter_list(val: Optional[str]) -> Optional[list[str]]:
     return [item.strip() for item in val.split(",") if item.strip()]
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+# Claude Code's session flags, shared by the REPL, `run` and `chat`.
+Continue = Annotated[bool, typer.Option("-c", "--continue", help="Continue the most recent conversation in this folder.")]
+Effort = Annotated[Optional[str], typer.Option("--effort", help=f"Effort level for this session ({', '.join(EFFORTS)}).")]
+AddDir = Annotated[Optional[List[str]], typer.Option("--add-dir", help="Another directory Claude may use (repeatable).")]
+AllowedTools = Annotated[
+    Optional[List[str]],
+    typer.Option("--allowed-tools", "--allowedTools", help='Tools to run without asking, e.g. "Bash(git *),Edit".'),
+]
+DisallowedTools = Annotated[
+    Optional[List[str]], typer.Option("--disallowed-tools", "--disallowedTools", help='Tools to deny, e.g. "Bash(rm *)".')
+]
+AppendSystemPrompt = Annotated[
+    Optional[str], typer.Option("--append-system-prompt", help="Text added to the end of the system prompt.")
+]
+Print = Annotated[
+    bool, typer.Option("-p", "--print", help="Print only Claude's final reply, for scripts; tools that need permission are denied.")
+]
+OutputFormat = Annotated[
+    Optional[str],
+    typer.Option("--output-format", help="Implies -p: text, json (the result) or stream-json (every message, one per line)."),
+]
+
+
+def _output_format(print_: bool, output_format: Optional[str]) -> Optional[str]:
+    """None for the usual terminal UI, else the -p output format."""
+    if output_format and output_format not in OUTPUT_FORMATS:
+        raise typer.BadParameter(f"choose from {', '.join(OUTPUT_FORMATS)}.", param_hint="--output-format")
+    return output_format or ("text" if print_ else None)
+
+
+def _exit_on_failed_result(result: Any, output_format: Optional[str]) -> None:
+    """Scripts read -p's exit code, as with claude -p."""
+    if output_format and (result is None or result.is_error):
+        raise typer.Exit(code=1)
+
+
+def _session_config(
+    effort: Optional[str],
+    add_dir: Optional[List[str]],
+    allowed_tools: Optional[List[str]],
+    disallowed_tools: Optional[List[str]],
+    append_system_prompt: Optional[str],
+) -> CagentConfig:
+    """Saved config with this run's flags on top."""
+    if effort and effort not in EFFORTS:
+        raise typer.BadParameter(f"choose from {', '.join(EFFORTS)}.", param_hint="--effort")
+    flags = {
+        "effort": effort,
+        "add_dirs": add_dir,
+        "allowed_tools": allowed_tools,
+        "disallowed_tools": disallowed_tools,
+        "append_system_prompt": append_system_prompt,
+    }
+    return load_config().model_copy(update={k: v for k, v in flags.items() if v})
+
+
+def _resume_id(resume: Optional[str], continue_: bool, cwd: Optional[Path]) -> Optional[str]:
+    """--resume as given, or with --continue the newest session in the working directory."""
+    if resume or not continue_:
+        return resume
+    latest = get_sessions(str(cwd.resolve() if cwd else Path.cwd()), limit=1)
+    if not latest:
+        print_error_card("Nothing to Continue", "No earlier conversation in this folder.")
+        raise typer.Exit(code=1)
+    return latest[0].session_id
+
+
 @app.callback(invoke_without_command=True)
 def main_callback(
     ctx: typer.Context,
@@ -100,6 +169,9 @@ def main_callback(
         "--permission-mode",
         "--mode",
         help="Tool permission mode ('acceptEdits', 'ask', 'bypass').",
+    ),
+    dangerously_skip_permissions: bool = typer.Option(
+        False, "--dangerously-skip-permissions", help="Same as --mode bypass: run every tool without asking."
     ),
     skills: Optional[str] = typer.Option(
         None,
@@ -128,13 +200,29 @@ def main_callback(
         "--resume",
         help="Resume conversation with a previous session ID.",
     ),
+    continue_: Continue = False,
+    effort: Effort = None,
+    add_dir: AddDir = None,
+    allowed_tools: AllowedTools = None,
+    disallowed_tools: DisallowedTools = None,
+    append_system_prompt: AppendSystemPrompt = None,
+    print_: Print = False,
+    output_format: OutputFormat = None,
 ) -> None:
     """Default callback: If no subcommand was called, launch interactive REPL."""
+    if ctx.invoked_subcommand in ("run", "chat"):
+        # `cagent -m opus "prompt"` lands in `run`; without this the flags before the prompt are lost.
+        ctx.default_map = {ctx.invoked_subcommand: {k: v for k, v in ctx.params.items() if v is not None}}
     if ctx.invoked_subcommand is not None:
         return
+    if dangerously_skip_permissions:
+        permission_mode = "bypass"
 
     skills_filter = _parse_filter_list(skills)
     mcp_filter = _parse_filter_list(mcp)
+    config = _session_config(effort, add_dir, allowed_tools, disallowed_tools, append_system_prompt)
+    resume = _resume_id(resume, continue_, cwd)
+    output_format = _output_format(print_, output_format)
 
     # Check for piped input from stdin when called with no arguments
     piped_input = ""
@@ -147,9 +235,10 @@ def main_callback(
     if piped_input:
         # User did e.g.: cat file.txt | cagent
         try:
-            asyncio.run(
+            result = asyncio.run(
                 run_single_turn(
                     prompt=piped_input,
+                    config=config,
                     api_key=api_key,
                     model=model,
                     agent_name=agent,
@@ -157,6 +246,8 @@ def main_callback(
                     permission_mode=permission_mode,
                     skills_filter=skills_filter,
                     mcp_filter=mcp_filter,
+                    resume=resume,
+                    output_format=output_format,
                 )
             )
         except MissingApiKeyError as e:
@@ -169,12 +260,18 @@ def main_callback(
         except Exception as e:
             print_error_card("Execution Error", str(e))
             raise typer.Exit(code=1)
+        _exit_on_failed_result(result, output_format)
         return
+
+    if output_format:
+        print_error_card("Nothing to Print", "-p needs a prompt: cagent -p \"…\", or pipe one in.")
+        raise typer.Exit(code=1)
 
     # Launch interactive REPL
     try:
         asyncio.run(
             run_repl(
+                config=config,
                 api_key=api_key,
                 model=model,
                 agent_name=agent,
@@ -203,15 +300,30 @@ def run_command(
     model: Optional[str] = typer.Option(None, "-m", "--model", help="Claude model name or alias."),
     agent: Optional[str] = typer.Option(None, "-a", "--agent", help="Specialized agent profile."),
     permission_mode: Optional[str] = typer.Option(None, "--permission-mode", "--mode", help="Permission mode."),
+    dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Same as --mode bypass."),
     skills: Optional[str] = typer.Option(None, "--skills", help="Skills to enable ('all', comma-separated list, or 'off')."),
     mcp: Optional[str] = typer.Option(None, "--mcp", help="MCP servers to enable ('all', comma-separated list, or 'off')."),
     api_key: Optional[str] = typer.Option(None, "-k", "--api-key", help="Anthropic API key."),
     cwd: Optional[Path] = typer.Option(None, "--cwd", help="Working directory."),
     stream: bool = typer.Option(True, "--stream/--no-stream", help="Stream response tokens."),
     thinking: bool = typer.Option(True, "--thinking/--no-thinking", help="Show live thinking/reasoning process."),
+    resume: Optional[str] = typer.Option(None, "-r", "--resume", help="Send the prompt to this earlier session."),
+    continue_: Continue = False,
+    effort: Effort = None,
+    add_dir: AddDir = None,
+    allowed_tools: AllowedTools = None,
+    disallowed_tools: DisallowedTools = None,
+    append_system_prompt: AppendSystemPrompt = None,
+    print_: Print = False,
+    output_format: OutputFormat = None,
 ) -> None:
     """Execute a single query non-interactively."""
     joined_prompt = " ".join(prompt)
+    if dangerously_skip_permissions:
+        permission_mode = "bypass"
+    config = _session_config(effort, add_dir, allowed_tools, disallowed_tools, append_system_prompt)
+    resume = _resume_id(resume, continue_, cwd)
+    output_format = _output_format(print_, output_format)
 
     # Check for piped input from stdin
     piped_input = ""
@@ -228,9 +340,10 @@ def run_command(
     mcp_filter = _parse_filter_list(mcp)
 
     try:
-        asyncio.run(
+        result = asyncio.run(
             run_single_turn(
                 prompt=joined_prompt,
+                config=config,
                 api_key=api_key,
                 model=model,
                 agent_name=agent,
@@ -238,8 +351,10 @@ def run_command(
                 permission_mode=permission_mode,
                 skills_filter=skills_filter,
                 mcp_filter=mcp_filter,
+                resume=resume,
                 stream=stream,
                 show_thinking=thinking,
+                output_format=output_format,
             )
         )
     except MissingApiKeyError as e:
@@ -252,6 +367,7 @@ def run_command(
     except Exception as e:
         print_error_card("Execution Error", str(e))
         raise typer.Exit(code=1)
+    _exit_on_failed_result(result, output_format)
 
 
 @app.command("chat")
@@ -259,19 +375,31 @@ def chat_command(
     model: Optional[str] = typer.Option(None, "-m", "--model"),
     agent: Optional[str] = typer.Option(None, "-a", "--agent"),
     permission_mode: Optional[str] = typer.Option(None, "--permission-mode", "--mode"),
+    dangerously_skip_permissions: bool = typer.Option(False, "--dangerously-skip-permissions", help="Same as --mode bypass."),
     skills: Optional[str] = typer.Option(None, "--skills", help="Skills to enable."),
     mcp: Optional[str] = typer.Option(None, "--mcp", help="MCP servers to enable."),
     api_key: Optional[str] = typer.Option(None, "-k", "--api-key"),
     cwd: Optional[Path] = typer.Option(None, "--cwd"),
     resume: Optional[str] = typer.Option(None, "-r", "--resume"),
+    continue_: Continue = False,
+    effort: Effort = None,
+    add_dir: AddDir = None,
+    allowed_tools: AllowedTools = None,
+    disallowed_tools: DisallowedTools = None,
+    append_system_prompt: AppendSystemPrompt = None,
 ) -> None:
     """Start an interactive chat REPL session."""
+    if dangerously_skip_permissions:
+        permission_mode = "bypass"
     skills_filter = _parse_filter_list(skills)
     mcp_filter = _parse_filter_list(mcp)
+    config = _session_config(effort, add_dir, allowed_tools, disallowed_tools, append_system_prompt)
+    resume = _resume_id(resume, continue_, cwd)
 
     try:
         asyncio.run(
             run_repl(
+                config=config,
                 api_key=api_key,
                 model=model,
                 agent_name=agent,

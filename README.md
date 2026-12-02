@@ -111,12 +111,15 @@ cagent
 - Type `/` for a command menu with descriptions. It also lists Claude Code's own commands and your skills (`/compact`, `/context`, `/init`, `/code-review`, …), which run through the SDK.
 - Arguments autocomplete too: `/model `, `/agent `, `/permission `, `/thinking `.
 - Type `@` to pick a file from the working directory.
+- `Ctrl+V` attaches the image on the clipboard (a screenshot, say) as `[Image #1]`; delete the placeholder to drop it. Works on macOS, and on Linux with `wl-paste` or `xclip`.
 - After a turn, Claude's guess at your next prompt shows dim in the empty prompt; `Tab` or `→` takes it. Claude Code decides when one is worth showing, so not every turn gets one. Each guess is a small extra request on your credits; set `"promptSuggestionEnabled": false` in `~/.claude/settings.json` to turn them off.
+- Start a line with `!` to run a shell command (`!git status`); Claude sees its output with your next message.
 - `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows in the bottom bar.
 - Replies stream as live markdown with highlighted code. A spinner shows while Claude thinks or a tool runs.
 - Tool calls show as `● Tool(args)` with a short `⎿` result preview, and edits show a diff.
 - Permission requests are an arrow-key (or number) menu.
 - `Esc` or `Ctrl+C` stops the current turn without leaving the REPL.
+- `Esc Esc` on an empty prompt (or `/rewind`) goes back to before an earlier prompt: restore the code, the conversation, or both. Restoring the conversation puts that prompt back in the input to edit. Only edits made with Claude's file tools are undone; changes made through Bash stay.
 - `Esc+Enter`, `Ctrl+J` or a trailing `\` + `Enter` starts a new line.
 - The bottom bar shows the model, agent, permission mode, session spend and cagent's spend this month.
 
@@ -131,6 +134,8 @@ Slash commands:
 | `/agent [coder\|architect\|reviewer\|tester\|debugger]` | Switch agent persona |
 | `/permission [ask\|acceptEdits\|plan\|bypass]` | Change tool permission mode |
 | `/thinking [on\|off]` | Show or hide the live thinking stream |
+| `/rewind` | Go back to before an earlier prompt: code, conversation or both (`Esc Esc`) |
+| `/resume [id]` | Carry on an earlier conversation from this folder, picked from a menu |
 | `/skills`, `/mcp` | List discovered skills and MCP servers |
 | `/clear` | Clear the screen |
 | `/exit`, `/quit` | Exit |
@@ -152,6 +157,26 @@ cagent -m haiku "Summarize this README in 3 bullet points"
 ```
 
 Other flags: `--mode` (permission mode), `--skills all|off|a,b`, `--mcp all|off|a,b`, `--cwd`, `--resume`, `--no-stream`, `--no-thinking`. Run `cagent --help` for the full list.
+
+Claude Code's session flags work the same way here, in the REPL and in one-shot runs:
+
+```bash
+cagent -c                                   # continue the latest conversation in this folder
+cagent -c "now add tests for it"            # ...or send it one more prompt
+cagent --dangerously-skip-permissions       # same as --mode bypass
+cagent --effort max "find the race condition"
+cagent --add-dir ../shared-lib "use the helpers from shared-lib"
+cagent --allowedTools "Bash(git *),Edit" --disallowedTools "Bash(rm *)"
+cagent --append-system-prompt "Answer in one paragraph."
+```
+
+For scripts, `-p` prints only Claude's final reply, as `claude -p` does. A tool that needs permission is denied rather than asked about, so pair it with `--allowedTools` or `--mode bypass` when Claude must run commands. A failed run exits with code 1.
+
+```bash
+cagent -p "Summarize CHANGELOG.md in one line"
+cagent -p --output-format json "Which file defines the CLI entry point?" | jq -r .result
+cagent -p --output-format stream-json --allowedTools "Bash(npm run lint*)" "Fix the lint errors"   # every message, one JSON per line
+```
 
 ### Piping
 

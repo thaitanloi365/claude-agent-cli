@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterator, Optional, Sequence
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
@@ -23,7 +26,9 @@ from prompt_toolkit.input import create_input
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.styles import Style
+from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from claude_agent_sdk import RateLimitInfo
 
@@ -39,8 +44,9 @@ from claude_agent_cli.config import (
 from claude_agent_cli.permissions import normalize_permission_mode
 from claude_agent_cli.mcp import discover_all_mcp_servers, render_mcp_table
 from claude_agent_cli.skills import discover_all_skills, render_skills_table
+from claude_agent_cli.sessions import get_sessions, list_prompts, session_label
 from claude_agent_cli.subagents import BUILTIN_AGENTS
-from claude_agent_cli.ui import console, print_banner, print_error_card, screen_lock
+from claude_agent_cli.ui import choose, console, print_banner, print_error_card, screen_lock
 from claude_agent_cli.usage import create_credit_dashboard, get_month_spent, get_total_spent
 
 # name -> (argument hint, description); one table drives the menu and /help.
@@ -50,6 +56,8 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "/agent": ("[name]", "Show or switch the agent persona"),
     "/permission": ("[mode]", "Show or set the permission mode (Shift+Tab cycles)"),
     "/thinking": ("[on|off]", "Show or hide the live thinking stream"),
+    "/rewind": ("", "Go back to an earlier prompt: code, conversation or both (Esc Esc)"),
+    "/resume": ("[id]", "Carry on an earlier conversation from this folder"),
     "/credits": ("", "Spend recorded by cagent and where to see the real balance"),
     "/cost": ("", "Total cost across all queries"),
     "/skills": ("", "List discovered skills"),
@@ -99,6 +107,120 @@ def is_slash_command(text: str) -> bool:
     """True for '/model opus', False for a pasted path like '/var/folders/x.png describe this'."""
     first = text.split(maxsplit=1)[0] if text else ""
     return first.startswith("/") and "/" not in first[1:]
+
+
+REWIND_CHOICES = [
+    ("both", "Restore code and conversation"),
+    ("conversation", "Restore conversation"),
+    ("code", "Restore code"),
+    ("cancel", "Never mind"),
+]
+REWIND_LIST = 20  # newest prompts offered; older ones scroll off a small terminal
+
+
+async def rewind(session: AgentInteractiveSession, work_dir: Path) -> str:
+    """Pick a prompt and undo from it on. Returns that prompt to edit again when the conversation went back."""
+    session_id = session.active_session_id or session.resume
+    prompts = list_prompts(session_id, work_dir)[-REWIND_LIST:] if session_id else []
+    if not prompts:
+        console.print("[dim]Nothing to rewind yet.[/dim]")
+        return ""
+    labels = [" ".join(p.text.split())[:80] for p in prompts]
+    try:
+        index = await choose("Rewind to just before:", list(enumerate(labels)), default=len(labels) - 1)
+        what = await choose("Restore:", REWIND_CHOICES, default="both")
+    except (KeyboardInterrupt, EOFError):
+        what = "cancel"
+    if what == "cancel":
+        return ""
+    picked = prompts[index]
+    files, conversation = what in ("both", "code"), what in ("both", "conversation")
+    try:
+        with console.status("[dim]Rewinding…[/dim]"):
+            await session.rewind(picked.uuid, picked.before, files=files, conversation=conversation)
+    except Exception as e:
+        print_error_card("Rewind Failed", str(e))
+        return ""
+    done = {"both": "Code and conversation", "conversation": "Conversation", "code": "Code"}[what]
+    console.print(f"[green]✔ {done} restored to just before:[/green] {escape(labels[index])}")
+    if files:
+        console.print("[dim]Only edits made with Claude's file tools are undone; Bash changes stay.[/dim]")
+    return picked.text if conversation else ""
+
+
+RESUME_LIST = 20
+
+
+async def resume(session: AgentInteractiveSession, work_dir: Path, session_id: str = "") -> None:
+    """/resume: carry on an earlier conversation from this folder, given by ID or picked from a menu."""
+    if not session_id:
+        current = session.active_session_id or session.resume
+        found = [s for s in get_sessions(str(work_dir), limit=RESUME_LIST + 1) if s.session_id != current]
+        if not found:
+            console.print("[dim]No earlier conversations in this folder.[/dim]")
+            return
+        options = [(s.session_id, session_label(s)) for s in found[:RESUME_LIST]]
+        try:
+            session_id = await choose("Resume which conversation?", options, default=options[0][0])
+        except (KeyboardInterrupt, EOFError):
+            return
+    try:
+        with console.status("[dim]Loading conversation…[/dim]"):
+            await session.switch_session(session_id)
+    except Exception as e:
+        print_error_card("Resume Failed", str(e))
+        return
+    console.print(f"[green]✔ Resumed[/green] [dim]{session_id}[/dim]")
+    for prompt in list_prompts(session_id, work_dir)[-3:]:  # where the conversation left off
+        console.print(Text(f"  ❯ {' '.join(prompt.text.split())[:100]}", style="dim"))
+
+
+IMAGE_MAX_EDGE = 1568
+
+
+def clipboard_image() -> Optional[bytes]:
+    """The clipboard's image as PNG bytes, or None. macOS, or Linux with wl-paste or xclip."""
+    # shortcut: no Windows support, and Linux images aren't shrunk; add PowerShell / a resize step if needed.
+    try:
+        if sys.platform == "darwin":
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "clipboard.png"
+                script = [
+                    "set png to (the clipboard as «class PNGf»)",  # fails when the clipboard holds no image
+                    f'set f to open for access POSIX file "{path}" with write permission',
+                    "write png to f",
+                    "close access f",
+                ]
+                args = [arg for line in script for arg in ("-e", line)]
+                if subprocess.run(["osascript", *args], capture_output=True, timeout=5).returncode:
+                    return None
+                # Retina screenshots can pass the API's 5 MB image limit; 1568 px is the long edge Anthropic suggests.
+                # sips -Z also enlarges smaller images, so it runs only when the PNG header says the image is bigger.
+                if max(struct.unpack(">II", path.read_bytes()[16:24])) > IMAGE_MAX_EDGE:
+                    subprocess.run(["sips", "-Z", str(IMAGE_MAX_EDGE), str(path)], capture_output=True, timeout=10)
+                return path.read_bytes()
+        wayland = bool(os.environ.get("WAYLAND_DISPLAY"))
+        cmd = ["wl-paste", "--type", "image/png"] if wayland else ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]
+        out = subprocess.run(cmd, capture_output=True, timeout=5)
+        return out.stdout if out.returncode == 0 and out.stdout.startswith(b"\x89PNG") else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+SHELL_NOTE_LIMIT = 30_000  # characters of `!cmd` output Claude gets: the tail, where errors land
+
+
+def run_shell(command: str, cwd: Path) -> str:
+    """Run a `!command` as Claude Code's bash mode does: show its output and return the note Claude gets next turn."""
+    try:
+        done = subprocess.run(
+            command, shell=True, executable=os.environ.get("SHELL") or None, cwd=cwd, capture_output=True, text=True
+        )
+        output, code = (done.stdout + done.stderr).rstrip(), done.returncode
+    except OSError as e:
+        output, code = str(e), 127
+    console.print(Text(output or "(no output)", style="dim" if code == 0 else "red"))
+    return f"[I ran `{command}` in the shell (exit code {code}). Its output:]\n{output[-SHELL_NOTE_LIMIT:]}\n\n"
 
 
 def git_location(work_dir: Path) -> str:
@@ -198,10 +320,26 @@ class ReplCompleter(Completer):
 def create_key_bindings(
     cycle_mode: Optional[Callable[[], None]] = None,
     suggestion: Optional[Callable[[], str]] = None,
+    paste_image: Optional[Callable[[], Optional[str]]] = None,
 ) -> KeyBindings:
     """Enter sends; Esc+Enter, Ctrl+J or a trailing backslash add a new line; Shift+Tab cycles the mode;
-    Tab or Right on an empty prompt takes the suggested prompt."""
+    Tab or Right on an empty prompt takes the suggested prompt; Esc Esc on an empty prompt runs /rewind;
+    Ctrl+V attaches the clipboard's image, as in Claude Code."""
     kb = KeyBindings()
+
+    if paste_image:
+
+        @kb.add("c-v")
+        def _paste_image(event) -> None:
+            placeholder = paste_image()
+            if placeholder:
+                event.current_buffer.insert_text(placeholder)
+            else:
+                event.app.output.bell()  # no image on the clipboard
+
+    @kb.add("escape", "escape", filter=Condition(lambda: not get_app().current_buffer.text))
+    def _rewind(event) -> None:
+        event.app.exit(result="/rewind")
 
     @kb.add("escape", "enter")
     @kb.add("c-j")
@@ -263,7 +401,7 @@ def interrupt_keys(on_interrupt: Callable[[], None]) -> Iterator[None]:
         yield
 
 
-async def run_turn(session: AgentInteractiveSession, text: str) -> None:
+async def run_turn(session: AgentInteractiveSession, text: str, images: Sequence[str] = ()) -> None:
     """Run one turn. Esc or Ctrl+C asks Claude to stop; a second press drops the turn."""
     interrupted = False
     turn = asyncio.current_task()
@@ -280,7 +418,7 @@ async def run_turn(session: AgentInteractiveSession, text: str) -> None:
 
     try:
         with interrupt_keys(request_interrupt):
-            await session.query(text)
+            await session.query(text, images)
             # A cancelled permission menu restores the terminal on its way out; let it finish first.
             async with screen_lock:
                 pass
@@ -309,9 +447,12 @@ def print_repl_help(sdk_commands: int = 0) -> None:
     if sdk_commands:
         table.add_row("/compact, /init, …", f"{sdk_commands} Claude Code commands and skills; type / to browse")
     table.add_row("@path", "Mention a file; Tab or arrows pick from the menu")
+    table.add_row("!command", "Run a shell command; Claude sees its output with your next message")
+    table.add_row("Ctrl+V", "Attach the image on the clipboard, e.g. a screenshot")
     table.add_row("Tab / → on empty prompt", "Take the dim suggested next prompt")
     table.add_row("Shift+Tab", "Cycle permission mode: ask, accept edits, plan")
     table.add_row("Esc / Ctrl+C", "Interrupt Claude while a turn runs")
+    table.add_row("Esc Esc on empty prompt", "Rewind to an earlier prompt (/rewind)")
     table.add_row("Esc+Enter, Ctrl+J, \\+Enter", "New line in the prompt")
 
     console.print(table)
@@ -409,16 +550,26 @@ async def run_repl(
             return [("class:placeholder", session.suggestion)]
         return [("class:placeholder", f'Try "{example}"')] if session.last_result is None else []
 
+    pasted: list[str] = []  # base64 PNGs from Ctrl+V; the prompt shows each as [Image #N]
+
+    def paste_image() -> Optional[str]:
+        png = clipboard_image()
+        if not png:
+            return None
+        pasted.append(base64.b64encode(png).decode())
+        return f"[Image #{len(pasted)}]"
+
     pt_session: PromptSession = PromptSession(
         history=FileHistory(str(DEFAULT_HISTORY_FILE)),
         completer=completer,
         style=Style.from_dict(MENU_STYLE),
-        key_bindings=create_key_bindings(cycle_mode, lambda: session.suggestion),
+        key_bindings=create_key_bindings(cycle_mode, lambda: session.suggestion, paste_image),
         bottom_toolbar=bottom_toolbar,
         placeholder=placeholder,
         refresh_interval=60,  # keeps the reset countdown current while idle
     )
     session.on_suggestion = pt_session.app.invalidate  # the suggestion lands while the prompt is already up
+    prefill = ""  # a rewound prompt, put back in the input to edit and resend
 
     try:
         while True:
@@ -428,10 +579,19 @@ async def run_repl(
                     ("class:prompt", f"({active_agent}) ❯ "),
                 ]
                 branch = git_location(work_dir)
-                user_input = await pt_session.prompt_async(prompt_text)
+                user_input = await pt_session.prompt_async(prompt_text, default=prefill)
+                prefill = ""
                 text = user_input.strip()
+                # An image goes only while its placeholder is still in the prompt, as in Claude Code.
+                images = [png for n, png in enumerate(pasted, 1) if f"[Image #{n}]" in text]
+                pasted.clear()
 
                 if not text:
+                    continue
+
+                if text.startswith("!"):
+                    if text[1:].strip():
+                        session.next_note += run_shell(text[1:].strip(), work_dir)
                     continue
 
                 # Slash command handling
@@ -506,6 +666,12 @@ async def run_repl(
                         else:
                             console.print(f"[cyan]Current permission mode:[/cyan] {session.permission_mode}")
                         continue
+                    elif cmd == "/rewind":
+                        prefill = await rewind(session, work_dir)
+                        continue
+                    elif cmd == "/resume":
+                        await resume(session, work_dir, arg)
+                        continue
                     elif cmd == "/thinking":
                         if arg:
                             clean_arg = arg.lower().strip()
@@ -528,7 +694,7 @@ async def run_repl(
 
                 # Execute query
                 console.print()
-                await run_turn(session, text)
+                await run_turn(session, text, images)
                 month_spent = get_month_spent()
 
             except KeyboardInterrupt:

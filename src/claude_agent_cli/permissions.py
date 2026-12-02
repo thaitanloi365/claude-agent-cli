@@ -13,12 +13,11 @@ from claude_agent_sdk import (
     ToolPermissionContext,
 )
 from claude_agent_sdk.types import PermissionRuleValue
-from prompt_toolkit.shortcuts.choice_input import ChoiceInput
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
-from claude_agent_cli.ui import console, pause_live, resume_live, screen_lock, start_spinner, stop_spinner
+from claude_agent_cli.ui import choose, console, pause_live, resume_live, screen_lock, start_spinner, stop_spinner
 
 
 def normalize_permission_mode(mode: Optional[str]) -> str:
@@ -64,19 +63,13 @@ class _ToolWideRule(PermissionUpdate):
 
 async def _ask(tool_name: str) -> str:
     """Arrow-key or number choice; returns y, a, d or c."""
-    app = ChoiceInput(
-        message=f"Allow {tool_name}?",
-        options=[
-            ("y", "Yes"),
-            ("a", f"Yes, and don't ask again for {tool_name} this session"),
-            ("d", "No"),
-            ("c", "No, and stop this turn"),
-        ],
-        default="y",
-    )._create_application()
-    # shortcut: private API, ChoiceInput has no option to clear the menu once answered; drop if it gains one.
-    app.erase_when_done = True
-    return await app.run_async()
+    options = [
+        ("y", "Yes"),
+        ("a", f"Yes, and don't ask again for {tool_name} this session"),
+        ("d", "No"),
+        ("c", "No, and stop this turn"),
+    ]
+    return await choose(f"Allow {tool_name}?", options, default="y")
 
 
 def create_permission_callback(

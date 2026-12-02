@@ -7,6 +7,7 @@ import difflib
 import json
 import sys
 from typing import Any, Optional
+from prompt_toolkit.shortcuts.choice_input import ChoiceInput
 from rich.console import Console, RenderableType
 from rich.live import Live
 from rich.markdown import Markdown
@@ -32,6 +33,14 @@ screen_lock = asyncio.Lock()
 _spinner: Optional[Status] = None
 _live: Optional[Live] = None
 _paused: Optional[RenderableType] = None
+
+
+async def choose(message: str, options: list[tuple[Any, str]], default: Any) -> Any:
+    """Arrow-key or number menu that clears itself once answered; Ctrl+C raises KeyboardInterrupt."""
+    app = ChoiceInput(message=message, options=options, default=default)._create_application()
+    # shortcut: private API, ChoiceInput has no option to clear the menu once answered; drop if it gains one.
+    app.erase_when_done = True
+    return await app.run_async()
 
 
 def start_spinner(text: str = "Thinking…") -> None:

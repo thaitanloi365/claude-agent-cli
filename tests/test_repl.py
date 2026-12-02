@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import contextmanager
 from io import StringIO
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,7 +20,7 @@ import subprocess
 
 from claude_agent_sdk import RateLimitInfo
 
-from claude_agent_cli.repl import ReplCompleter, create_key_bindings, git_location, is_slash_command, limit_countdown, run_turn
+from claude_agent_cli.repl import ReplCompleter, create_key_bindings, git_location, is_slash_command, limit_countdown, run_shell, run_turn
 
 
 def test_tab_or_right_takes_the_suggested_prompt():
@@ -40,10 +41,11 @@ def test_tab_or_right_takes_the_suggested_prompt():
 
 
 @pytest.mark.asyncio
-async def test_suggestion_tap_passes_suggestions_and_keeps_every_frame(monkeypatch):
+async def test_tap_shows_every_raw_frame_and_keeps_them_all(monkeypatch):
     from claude_agent_sdk import ClaudeAgentOptions
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
-    from claude_agent_cli.agent import SuggestionTap
+    from claude_agent_cli.agent import AgentInteractiveSession, Tap
+    from claude_agent_cli.config import CagentConfig
 
     frames = [{"type": "result"}, {"type": "prompt_suggestion", "suggestion": "run the tests"}]
 
@@ -52,10 +54,10 @@ async def test_suggestion_tap_passes_suggestions_and_keeps_every_frame(monkeypat
             yield frame
 
     monkeypatch.setattr(SubprocessCLITransport, "read_messages", fake_read)
-    got = []
-    tap = SuggestionTap(ClaudeAgentOptions(), got.append)
+    session = AgentInteractiveSession(config=CagentConfig(), api_key="sk-test")
+    tap = Tap(ClaudeAgentOptions(), session._on_raw)
     assert [frame async for frame in tap.read_messages()] == frames
-    assert got == ["run the tests"]
+    assert session.suggestion == "run the tests"  # the SDK's parser drops these; the tap catches them
 
 
 def _complete(completer, text):
@@ -109,7 +111,7 @@ async def test_second_interrupt_drops_a_stuck_turn(monkeypatch):
     class StuckSession:
         interrupts = 0
 
-        async def query(self, text):
+        async def query(self, text, images=()):
             await asyncio.Event().wait()  # Claude never finishes
 
         async def interrupt(self):
@@ -168,6 +170,9 @@ async def test_switch_agent_keeps_conversation_and_sends_persona(monkeypatch):
 
     class FakeClient:
         async def query(self, prompt):
+            # A pending note arrives as a one-message stream of text blocks; flatten it to compare.
+            if not isinstance(prompt, str):
+                prompt = "".join(b["text"] for m in [m async for m in prompt] for b in m["message"]["content"])
             sent.append(prompt)
 
         async def receive_response(self):
@@ -229,3 +234,130 @@ def test_limit_countdown():
     assert limit_countdown(info, now=10_001) == ""
     assert limit_countdown(RateLimitInfo(status="allowed"), now=0) == ""
     assert limit_countdown(None) == ""
+
+
+def test_bang_command_output_goes_to_claude_next_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    (tmp_path / "marker.txt").write_text("")
+    note = run_shell("ls; echo oops >&2; exit 3", tmp_path)
+    assert note.startswith("[I ran `ls; echo oops >&2; exit 3` in the shell (exit code 3)")
+    assert "marker.txt" in note and "oops" in note  # runs in the work dir, keeps stderr
+
+    note = run_shell("yes x | head -c 50000", tmp_path)
+    assert len(note) < 31_000  # huge output is cut to its tail before it reaches Claude
+
+
+def test_esc_esc_on_an_empty_prompt_opens_rewind():
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    import threading
+
+    with create_pipe_input() as inp:
+        session = PromptSession(input=inp, output=DummyOutput(), key_bindings=create_key_bindings())
+        inp.send_text("\x1b\x1b")
+        assert session.prompt() == "/rewind"
+        # With text typed, Esc Esc leaves it alone. Enter comes later, as from a person: sent with the
+        # escapes, the parser would read the second Esc and Enter as Esc+Enter (new line).
+        session.app.timeoutlen = session.app.ttimeoutlen = 0.05  # how long a lone Esc waits for a second key
+        inp.send_text("draft\x1b\x1b")
+        threading.Timer(0.5, inp.send_text, ["\r"]).start()
+        assert session.prompt() == "draft"
+
+
+@pytest.mark.asyncio
+async def test_rewind_menu_restores_what_was_picked(monkeypatch):
+    from claude_agent_cli import repl
+    from claude_agent_cli.sessions import Prompt
+
+    prompts = [Prompt("u1", None, "first"), Prompt("u2", "a1", "second\nline")]
+    monkeypatch.setattr(repl, "list_prompts", lambda session_id, work_dir: prompts)
+    session = MagicMock(active_session_id="s1", rewind=AsyncMock())
+
+    monkeypatch.setattr(repl, "choose", AsyncMock(side_effect=[1, "both"]))
+    assert await repl.rewind(session, Path(".")) == "second\nline"  # back in the input to edit
+    session.rewind.assert_awaited_once_with("u2", "a1", files=True, conversation=True)
+
+    session.rewind.reset_mock()
+    monkeypatch.setattr(repl, "choose", AsyncMock(side_effect=[0, "code"]))
+    assert await repl.rewind(session, Path(".")) == ""  # the conversation stays, so nothing to re-edit
+    session.rewind.assert_awaited_once_with("u1", None, files=True, conversation=False)
+
+    session.rewind.reset_mock()
+    monkeypatch.setattr(repl, "choose", AsyncMock(side_effect=[1, "cancel"]))
+    assert await repl.rewind(session, Path(".")) == ""
+    session.rewind.assert_not_awaited()
+
+
+def test_ctrl_v_attaches_the_clipboard_image():
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    clipboard = ["[Image #1]", None]
+    with create_pipe_input() as inp:
+        session = PromptSession(
+            input=inp, output=DummyOutput(), key_bindings=create_key_bindings(paste_image=lambda: clipboard.pop(0))
+        )
+        inp.send_text("what is \x16 \x16?\r")  # Ctrl+V twice; the second time the clipboard holds no image
+        assert session.prompt() == "what is [Image #1] ?"
+
+
+@pytest.mark.asyncio
+async def test_resume_menu_switches_to_the_picked_conversation(monkeypatch):
+    from types import SimpleNamespace
+
+    from claude_agent_cli import repl
+    from claude_agent_cli.sessions import Prompt
+
+    found = [SimpleNamespace(session_id=i, custom_title=t, first_prompt=None, summary=None, last_modified=0, created_at=0)
+             for i, t in (("now", "this one"), ("old", "fix the login bug"))]
+    monkeypatch.setattr(repl, "get_sessions", lambda directory, limit: found)
+    monkeypatch.setattr(repl, "list_prompts", lambda session_id, work_dir: [Prompt("u1", None, "fix the login bug")])
+    menu = AsyncMock(return_value="old")
+    monkeypatch.setattr(repl, "choose", menu)
+    session = MagicMock(active_session_id="now", resume=None, switch_session=AsyncMock())
+
+    await repl.resume(session, Path("."))
+    assert [value for value, _ in menu.await_args.args[1]] == ["old"]  # the conversation you're in isn't offered
+    session.switch_session.assert_awaited_once_with("old")
+
+    session.switch_session.reset_mock()
+    await repl.resume(session, Path("."), "given-id")  # /resume ID skips the menu
+    session.switch_session.assert_awaited_once_with("given-id")
+
+
+@pytest.mark.parametrize("edge, resized", [(64, False), (5120, True)])
+def test_clipboard_image_shrinks_only_big_screenshots(monkeypatch, edge, resized):
+    import re
+    import struct
+    import sys
+    from types import SimpleNamespace
+
+    from claude_agent_cli import repl
+
+    png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + struct.pack(">II", edge, edge // 2) + b"rest"
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd[0])
+        if cmd[0] == "osascript":  # writes the clipboard's PNG where the script says
+            Path(re.search(r'POSIX file "([^"]+)"', " ".join(cmd)).group(1)).write_bytes(png)
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(repl.subprocess, "run", fake_run)
+    assert repl.clipboard_image() == png
+    assert calls == (["osascript", "sips"] if resized else ["osascript"])  # sips -Z would enlarge a small image
+
+
+def test_clipboard_without_an_image_gives_none(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from claude_agent_cli import repl
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(repl.subprocess, "run", lambda cmd, **kwargs: SimpleNamespace(returncode=1, stdout=b""))
+    assert repl.clipboard_image() is None

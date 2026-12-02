@@ -145,6 +145,11 @@ class CagentConfig(BaseModel):
         default=None,
         description="Optional safety budget limit in USD per individual run.",
     )
+    # One run's command-line flags (--add-dir, --allowed-tools, ...); excluded so save_config never keeps them.
+    add_dirs: list[str] = Field(default_factory=list, exclude=True)
+    allowed_tools: list[str] = Field(default_factory=list, exclude=True)
+    disallowed_tools: list[str] = Field(default_factory=list, exclude=True)
+    append_system_prompt: Optional[str] = Field(default=None, exclude=True)
 
 
 def ensure_config_dirs() -> None:
