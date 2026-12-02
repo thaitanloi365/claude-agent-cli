@@ -234,6 +234,8 @@ describe("App", () => {
     expect(plain()).toContain('⏺ Agent "Wait a bit" finished · 3s');
     await type(stdin, KEYS.down, KEYS.enter);
     await tick(20);
+    expect(plain()).toContain("  sleep 40\n  shell\n"); // the only task opens at once
+    await type(stdin, KEYS.left);
     expect(plain()).toContain("\n      Earlier in this session (1)\n");
     await type(stdin, KEYS.down);
     expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand · Esc to close");

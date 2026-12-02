@@ -1942,7 +1942,7 @@ function TasksDialog({ tasks, onStop, onClose }) {
   const [expanded, setExpanded] = useState2(false);
   const picks = [...rows, "earlier", ...expanded ? earlier : []];
   const [index, setIndex] = useState2(0);
-  const [open, setOpen] = useState2(null);
+  const [open, setOpen] = useState2(rows.length === 1 ? rows[0].id : null);
   const at2 = Math.min(index, picks.length - 1);
   const pick = picks[at2];
   const shown = open ? tasks.get(open) : void 0;

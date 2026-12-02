@@ -129,7 +129,7 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
   const [expanded, setExpanded] = useState(false);
   const picks: (Task | "earlier")[] = [...rows, "earlier", ...(expanded ? earlier : [])];
   const [index, setIndex] = useState(0);
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(rows.length === 1 ? rows[0]!.id : null); // the only task opens at once, as in Claude Code; ← lists them
   const at = Math.min(index, picks.length - 1);
   const pick = picks[at];
   const shown = open ? tasks.get(open) : undefined;
