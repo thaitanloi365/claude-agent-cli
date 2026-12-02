@@ -27,7 +27,7 @@ import {
   SHORTCUTS,
   type CompletionSource,
 } from "../repl.ts";
-import { getSessions, listPrompts, oneLine, sessionLabel } from "../sessions.ts";
+import { getSessions, listPrompts, oneLine, sessionLabel, sessionTitle } from "../sessions.ts";
 import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
 import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
 import { BUILTIN_AGENTS } from "../subagents.ts";
@@ -91,6 +91,17 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     const timer = setTimeout(reprint, 100); // a window drag sends many resizes; reprint once they stop
     return () => clearTimeout(timer);
   }, [columns]);
+  // The tab shows the conversation's title, as in Claude Code, not the command that started cagent.
+  const [title, setTitle] = useState("cagent");
+  const refreshTitle = () => {
+    const id = session.activeSessionId ?? session.resume;
+    if (id) void sessionTitle(id, session.cwd).then((t) => t && setTitle(t));
+  };
+  useEffect(() => {
+    stdout.write("\x1b[22;0t"); // save the terminal's own title; given back on exit where the terminal keeps a title stack
+    return () => void stdout.write("\x1b[23;0t");
+  }, []);
+  useEffect(() => void stdout.write(`\x1b]0;✳ ${title.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 80)}\x07`), [title]);
   const pending = useRef<ToolEntry[]>([]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [live, setLive] = useState<Live>({ text: "", thinking: "" });
@@ -176,6 +187,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     setMonthSpent(getMonthSpent());
     setBranch(gitLocation(session.cwd));
     setHadTurn(true);
+    refreshTitle();
   };
 
   // Wire the session to the screen, and connect.
@@ -229,6 +241,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         } else {
           await session.start();
           setStatus(null);
+          refreshTitle(); // --resume / --continue
         }
       } catch (error) {
         setStatus(null);
@@ -333,6 +346,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     }
     setSuggestion("");
     setHadTurn(true);
+    refreshTitle();
     note(`${chalk.green("✔ Resumed")} ${chalk.dim(id)}`);
     for (const p of (await listPrompts(id, session.cwd).catch(() => [])).slice(-3)) note(`  ❯ ${oneLine(p.text).slice(0, 100)}`, theme.secondary);
   }

@@ -1,6 +1,6 @@
 /** Saved conversations: listing them for /resume and --continue, and finding the prompts /rewind offers. */
 
-import { getSessionMessages, listSessions, type SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, getSessionMessages, listSessions, type SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
 import { loadConfig } from "./config.ts";
 import { shortDate, table } from "./render.ts";
@@ -21,6 +21,13 @@ export async function getSessions(directory = process.cwd(), limit = 15): Promis
 
 
 const oneLine = (text: string) => text.split(/\s+/).filter(Boolean).join(" ");
+
+/** The session's title: its /rename title, the title the CLI wrote for it, or its first prompt. */
+export async function sessionTitle(sessionId: string, directory: string): Promise<string | null> {
+  useCagentHome();
+  const info = await getSessionInfo(sessionId, { dir: directory }).catch(() => undefined);
+  return info?.summary ? oneLine(info.summary) : null;
+}
 
 /** 'Oct 25 14:02 · fix the login bug', for the /resume menu. */
 export function sessionLabel(s: SDKSessionInfo): string {

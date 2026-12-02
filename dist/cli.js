@@ -1072,7 +1072,7 @@ async function runSingleTurn(t) {
 }
 
 // src/sessions.ts
-import { getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, getSessionMessages, listSessions } from "@anthropic-ai/claude-agent-sdk";
 import chalk5 from "chalk";
 function useCagentHome() {
   process.env.CLAUDE_CONFIG_DIR = loadConfig().claude_home;
@@ -1086,6 +1086,11 @@ async function getSessions(directory = process.cwd(), limit = 15) {
   }
 }
 var oneLine = (text2) => text2.split(/\s+/).filter(Boolean).join(" ");
+async function sessionTitle(sessionId, directory) {
+  useCagentHome();
+  const info = await getSessionInfo(sessionId, { dir: directory }).catch(() => void 0);
+  return info?.summary ? oneLine(info.summary) : null;
+}
 function sessionLabel(s) {
   const title = oneLine(s.customTitle || s.firstPrompt || s.summary || "Interactive conversation");
   return `${shortDate(s.lastModified || s.createdAt || 0)} \xB7 ${title.slice(0, 70)}`;
@@ -2130,6 +2135,16 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     const timer = setTimeout(reprint, 100);
     return () => clearTimeout(timer);
   }, [columns]);
+  const [title, setTitle] = useState3("cagent");
+  const refreshTitle = () => {
+    const id = session.activeSessionId ?? session.resume;
+    if (id) void sessionTitle(id, session.cwd).then((t) => t && setTitle(t));
+  };
+  useEffect(() => {
+    stdout.write("\x1B[22;0t");
+    return () => void stdout.write("\x1B[23;0t");
+  }, []);
+  useEffect(() => void stdout.write(`\x1B]0;\u2733 ${title.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 80)}\x07`), [title]);
   const pending = useRef2([]);
   const [, redraw] = useReducer((n2) => n2 + 1, 0);
   const [live, setLive] = useState3({ text: "", thinking: "" });
@@ -2165,7 +2180,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   }, []);
   const add = (...entries2) => setItems((list) => [...list, ...entries2]);
   const note = (text2, color) => add({ kind: "note", text: text2, color });
-  const fail2 = (title, error, hint) => add({ kind: "error", title, message: error instanceof Error ? error.message : String(error), hint });
+  const fail2 = (title2, error, hint) => add({ kind: "error", title: title2, message: error instanceof Error ? error.message : String(error), hint });
   const finishTool = (id, update) => {
     const index = pending.current.findIndex((e) => e.call.id === id);
     if (index < 0) return false;
@@ -2207,6 +2222,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     setMonthSpent(getMonthSpent());
     setBranch(gitLocation(session.cwd));
     setHadTurn(true);
+    refreshTitle();
   };
   useEffect(() => {
     bridge.set(
@@ -2257,6 +2273,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         } else {
           await session.start();
           setStatus(null);
+          refreshTitle();
         }
       } catch (error) {
         setStatus(null);
@@ -2285,10 +2302,10 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
       files: () => files ??= listFiles(session.cwd)
     };
   }, []);
-  const pick = (title, options, initial) => new Promise((resolve2) => {
+  const pick = (title2, options, initial) => new Promise((resolve2) => {
     setDialog({
       kind: "picker",
-      title,
+      title: title2,
       options,
       initial,
       resolve: (value) => {
@@ -2354,6 +2371,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     }
     setSuggestion("");
     setHadTurn(true);
+    refreshTitle();
     note(`${chalk8.green("\u2714 Resumed")} ${chalk8.dim(id)}`);
     for (const p of (await listPrompts(id, session.cwd).catch(() => [])).slice(-3)) note(`  \u276F ${oneLine(p.text).slice(0, 100)}`, theme.secondary);
   }
