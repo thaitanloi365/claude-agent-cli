@@ -138,6 +138,7 @@ import chalk2 from "chalk";
 
 // src/render.ts
 import { readFileSync as readFileSync2 } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
 import chalk from "chalk";
 import Table from "cli-table3";
 import { structuredPatch } from "diff";
@@ -232,12 +233,17 @@ ${body}`;
 function toolPreview(args) {
   for (const key of ["command", "file_path", "pattern", "url", "query", "description", "skill", "prompt"]) {
     const value = args[key];
+    if (key === "file_path" && value) return shownPath(String(value));
     if (value) {
       const lines = String(value).trim().split("\n");
       return lines[0] + (lines.length > 1 ? " \u2026" : "");
     }
   }
   return JSON.stringify(args);
+}
+function shownPath(path, cwd = process.cwd()) {
+  const rel = relative(cwd, path);
+  return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
 var DIFF_PREVIEW_LINES = 30;
 function editDiff(oldText, newText, limit = DIFF_PREVIEW_LINES, firstLine = 1) {
@@ -1289,7 +1295,7 @@ import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState
 import { execFileSync as execFileSync2, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename as basename2, join as join6, relative } from "node:path";
+import { basename as basename2, join as join6, relative as relative2 } from "node:path";
 import chalk6 from "chalk";
 var COMMANDS = {
   "/help": ["", "Show commands and shortcuts"],
@@ -1357,7 +1363,7 @@ function listFiles(cwd, limit = 2e4) {
       for (const name of names) {
         if (SKIP_PATHS.has(name)) continue;
         const path = join6(dir, name);
-        files.push(relative(cwd, path));
+        files.push(relative2(cwd, path));
         walk(path, depth + 1);
       }
     };
@@ -1770,7 +1776,7 @@ function ResultLines({ entry }) {
     const after = String(call.args.new_string ?? "");
     const { lines: diff, added, removed } = editDiff(String(call.args.old_string ?? ""), after, void 0, lineOf(String(call.args.file_path ?? ""), after));
     return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", children: [
-      /* @__PURE__ */ jsx3(Hanging, { children: `Updated ${String(call.args.file_path ?? "")} with ${plural(added, "addition")} and ${plural(removed, "removal")}` }),
+      /* @__PURE__ */ jsx3(Hanging, { children: `Updated ${shownPath(String(call.args.file_path ?? ""))} with ${plural(added, "addition")} and ${plural(removed, "removal")}` }),
       /* @__PURE__ */ jsx3(Box3, { flexDirection: "column", paddingLeft: 5, children: diff.map((line, i) => /* @__PURE__ */ jsx3(Text3, { wrap: "truncate-end", children: line }, i)) })
     ] });
   }

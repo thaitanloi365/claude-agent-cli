@@ -3,7 +3,7 @@
 import chalk from "chalk";
 import { Box, Text } from "ink";
 import React from "react";
-import { editDiff, lineOf, markdown, panel, resultPreview, toolPreview } from "../render.ts";
+import { editDiff, lineOf, markdown, panel, resultPreview, shownPath, toolPreview } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
 import type { Item } from "../stream.ts";
 import { BILLING_URL } from "../usage.ts";
@@ -58,7 +58,7 @@ function ResultLines({ entry }: { entry: ToolEntry }) {
     const { lines: diff, added, removed } = editDiff(String(call.args.old_string ?? ""), after, undefined, lineOf(String(call.args.file_path ?? ""), after));
     return (
       <Box flexDirection="column">
-        <Hanging>{`Updated ${String(call.args.file_path ?? "")} with ${plural(added, "addition")} and ${plural(removed, "removal")}`}</Hanging>
+        <Hanging>{`Updated ${shownPath(String(call.args.file_path ?? ""))} with ${plural(added, "addition")} and ${plural(removed, "removal")}`}</Hanging>
         <Box flexDirection="column" paddingLeft={5}>
           {diff.map((line, i) => (
             <Text key={i} wrap="truncate-end">

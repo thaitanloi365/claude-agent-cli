@@ -1,6 +1,7 @@
 /** Text renderers shared by the Ink UI and the plain subcommands: markdown, panels, tables, tool lines, diffs. */
 
 import { readFileSync } from "node:fs";
+import { isAbsolute, relative, sep } from "node:path";
 import chalk, { type ChalkInstance } from "chalk";
 import Table from "cli-table3";
 import { structuredPatch } from "diff";
@@ -117,12 +118,19 @@ export function table(title: string, head: string[], rows: string[][], columns =
 export function toolPreview(args: Record<string, unknown>): string {
   for (const key of ["command", "file_path", "pattern", "url", "query", "description", "skill", "prompt"]) {
     const value = args[key];
+    if (key === "file_path" && value) return shownPath(String(value));
     if (value) {
       const lines = String(value).trim().split("\n");
       return lines[0] + (lines.length > 1 ? " …" : "");
     }
   }
   return JSON.stringify(args);
+}
+
+/** A file path as Claude Code shows it: relative when under `cwd`, so it fits the tool line and a terminal can still open it. */
+export function shownPath(path: string, cwd = process.cwd()): string {
+  const rel = relative(cwd, path);
+  return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
 
 export const DIFF_PREVIEW_LINES = 30;
