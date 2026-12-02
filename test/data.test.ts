@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig } from "../src/config.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
-import { parseSkillMetadata } from "../src/skills.ts";
+import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
 import { BUILTIN_AGENTS, getAgentDefinitions, getAgentSpec, loadCustomAgents } from "../src/subagents.ts";
 import { getMonthSpent, getTotalSpent, loadLedger, localIso, recordUsage, USAGE_FILE } from "../src/usage.ts";
 
@@ -89,6 +89,14 @@ describe("skills", () => {
     expect(parseSkillMetadata(dir)).toMatchObject({ name: "pretty", description: "Does things" });
     writeFileSync(join(dir, "SKILL.md"), "# Title\n\nFirst line of prose.\n");
     expect(parseSkillMetadata(dir).description).toBe("First line of prose.");
+  });
+
+  test("a 40-column table breaks long paths across lines instead of cutting them", () => {
+    const source = "/opt/shared/team/.agents/skills";
+    const lines = renderSkillsTable({ deploy: { name: "deploy", description: "Ship it", source } } as any, 40).split("\n");
+    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(40);
+    expect(lines.map((l) => l.split("│")[3]?.trim() ?? "").join("")).toContain(source);
+    expect(lines.slice(3).join("\n")).not.toContain("…"); // the heading row may still be cut
   });
 });
 

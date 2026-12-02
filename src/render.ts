@@ -100,7 +100,8 @@ export function table(title: string, head: string[], rows: string[][], columns =
     style: { head: [], border: [] },
     chars: { mid: "", "left-mid": "", "mid-mid": "", "right-mid": "" },
   });
-  t.push(...rows);
+  // Break words too long for their column (paths) across lines; cli-table3 would cut them to "…".
+  t.push(...rows.map((row) => row.map((cell, i) => wrapAnsi(String(cell), widths[i]! - 2, { hard: true }))));
   const body = t
     .toString()
     .split("\n")

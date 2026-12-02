@@ -222,7 +222,7 @@ ${body2.join("\n")}`;
     style: { head: [], border: [] },
     chars: { mid: "", "left-mid": "", "mid-mid": "", "right-mid": "" }
   });
-  t.push(...rows);
+  t.push(...rows.map((row) => row.map((cell, i) => wrapAnsi(String(cell), widths[i] - 2, { hard: true }))));
   const body = t.toString().split("\n").map((line) => line.replace(/[─│┌┐└┘├┤┬┴┼]+/g, (edge) => chalk.gray(edge))).join("\n");
   return `${chalk.italic(title)}
 ${body}`;
