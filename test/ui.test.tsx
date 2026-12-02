@@ -9,7 +9,7 @@ import * as ed from "../src/ui/editor.ts";
 import { findInHistory, PromptInput, type PromptKeys } from "../src/ui/PromptInput.tsx";
 import { fakeSdk, result, tick } from "./fake.ts";
 
-const KEYS = { enter: "\r", esc: "\x1b", tab: "\t", shiftTab: "\x1b[Z", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", ctrlC: "\x03", ctrlJ: "\n", optEnter: "\x1b\r", backspace: "\x7f" };
+const KEYS = { enter: "\r", esc: "\x1b", tab: "\t", shiftTab: "\x1b[Z", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D", ctrlC: "\x03", ctrlJ: "\n", optEnter: "\x1b\r", backspace: "\x7f" };
 
 describe("editor", () => {
   test("inserts, deletes and moves by word and line", () => {
@@ -191,7 +191,7 @@ describe("App", () => {
     session.close();
   });
 
-  test("background shells and agents show as in Claude Code: the footer count, ↓ Enter for the list, x to stop", async () => {
+  test("background shells and agents show as in Claude Code: the footer count, ↓ Enter for the list, x to stop, Earlier", async () => {
     const shell = { task_id: "b1", task_type: "local_bash", description: "Sleep a while" };
     const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };
     const { stdin, lastFrame, frames, sdk, session } = app(() => [
@@ -226,6 +226,24 @@ describe("App", () => {
     await tick(20);
     expect(plain()).not.toContain("Earlier in this session");
     expect(plain()).toContain("↓ to manage");
+
+    // A finished agent folds under Earlier in this session; Enter opens the fold, then the agent.
+    sdk.instances[0]!.emit({ type: "system", subtype: "task_notification", task_id: "a1", status: "completed", summary: "done", usage: { total_tokens: 900, tool_uses: 0, duration_ms: 3000 } } as any);
+    sdk.instances[0]!.emit({ type: "system", subtype: "background_tasks_changed", tasks: [shell] } as any);
+    await tick(30);
+    expect(plain()).toContain('⏺ Agent "Wait a bit" finished · 3s');
+    await type(stdin, KEYS.down, KEYS.enter);
+    await tick(20);
+    expect(plain()).toContain("\n      Earlier in this session (1)\n");
+    await type(stdin, KEYS.down);
+    expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand · Esc to close");
+    await type(stdin, KEYS.enter);
+    expect(plain()).toMatch(/\n    Earlier in this session \(1\)\n  ❯   Wait a bit +general-purpose · started \d+s ago · last active \d+s ago\n  ↑\/↓ to navigate · Enter to view · Esc/);
+    await type(stdin, KEYS.enter);
+    expect(plain()).toContain("Wait a bit\n  general-purpose · ");
+    expect(plain()).toContain("← to go back · Enter/Space to close");
+    await type(stdin, KEYS.left, KEYS.up, KEYS.enter);
+    expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand");
     session.close();
   });
 

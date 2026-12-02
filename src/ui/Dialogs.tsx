@@ -125,9 +125,13 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
   const shells = tasks.background.filter((t) => !isAgent(t));
   const agents = tasks.background.filter(isAgent);
   const rows = [...shells, ...agents];
+  const earlier = tasks.earlier;
+  const [expanded, setExpanded] = useState(false);
+  const picks: (Task | "earlier")[] = [...rows, "earlier", ...(expanded ? earlier : [])];
   const [index, setIndex] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
-  const at = Math.min(index, Math.max(0, rows.length - 1));
+  const at = Math.min(index, picks.length - 1);
+  const pick = picks[at];
   const shown = open ? tasks.get(open) : undefined;
 
   useInput((input, key) => {
@@ -138,11 +142,14 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
       else if (key.return || input === " ") onClose();
       return;
     }
-    const row = rows[at];
     if (key.upArrow) setIndex(Math.max(0, at - 1));
-    else if (key.downArrow) setIndex(Math.min(rows.length - 1, at + 1));
-    else if (row && input === "x") onStop(row.id);
-    else if (row && key.return) setOpen(row.id);
+    else if (key.downArrow) setIndex(Math.min(picks.length - 1, at + 1));
+    else if (pick === "earlier") {
+      if (!key.return || !earlier.length) return;
+      setExpanded(!expanded);
+      if (!expanded) setIndex(at + 1); // opening it moves to its first agent, as in Claude Code
+    } else if (pick && input === "x" && pick.status === "running") onStop(pick.id);
+    else if (pick && key.return) setOpen(pick.id);
   });
 
   const hint = (text: string) => (
@@ -200,21 +207,41 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
     );
   }
 
-  const nameWidth = Math.min(40, Math.max(0, ...rows.map((t) => taskName(t).length)));
+  const nameWidth = Math.min(40, Math.max(0, ...[...rows, ...(expanded ? earlier : [])].map((t) => taskName(t).length)));
+  const fit = (name: string) => (name.length > nameWidth ? name.slice(0, nameWidth - 1) + "…" : name).padEnd(nameWidth);
+  const marker = (picked: boolean) => <Text color={theme.permission}>{picked ? "❯ " : "  "}</Text>;
   const row = (t: Task) => {
-    const picked = t.id === rows[at]?.id;
+    const picked = t === pick;
     const parent = t.parentTaskId ? tasks.get(t.parentTaskId) : undefined;
     const extra = isAgent(t) ? t.model : parent ? `${parent.subagentType || parent.description} subagent` : "";
     const name = taskName(t);
     return (
       <Text key={t.id} wrap="truncate-end">
-        <Text color={theme.permission}>{picked ? "❯ " : "  "}</Text>
+        {marker(picked)}
         <Text color={theme.secondary}>⏺ </Text>
-        <Text color={picked ? theme.permission : undefined}>{(name.length > nameWidth ? name.slice(0, nameWidth - 1) + "…" : name).padEnd(nameWidth)}</Text>
+        <Text color={picked ? theme.permission : undefined}>{fit(name)}</Text>
         <Text color={theme.secondary}>{`   ${[t.status, extra].filter(Boolean).join(" · ")}`}</Text>
       </Text>
     );
   };
+  const ago = (time: number) => `${duration(Date.now() - time)} ago`;
+  const ended = (t: Task) => {
+    const picked = t === pick;
+    const when = [t.subagentType, t.status === "completed" ? "" : t.status, `started ${ago(t.startedAt)}`, `last active ${ago(t.endedAt || t.startedAt)}`];
+    return (
+      <Text key={t.id} wrap="truncate-end">
+        {marker(picked)}
+        <Text color={picked ? theme.permission : undefined}>{`  ${fit(taskName(t))}`}</Text>
+        <Text color={theme.secondary}>{`   ${when.filter(Boolean).join(" · ")}`}</Text>
+      </Text>
+    );
+  };
+  const actions =
+    pick === "earlier"
+      ? earlier.length
+        ? ` · Enter to ${expanded ? "collapse" : "expand"}`
+        : ""
+      : `${pick?.status === "running" ? " · x to stop" : ""} · Enter to view`;
   return (
     <Box flexDirection="column" paddingX={2} marginTop={1}>
       <Text bold color={theme.permission}>
@@ -225,8 +252,12 @@ export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: 
       {shells.map(row)}
       {agents.length ? <Text bold>{"  Background agents"}</Text> : null}
       {agents.map(row)}
-      <Text>{`    Earlier in this session (${tasks.earlier.length})`}</Text>
-      {hint(`↑/↓ to navigate${rows.length ? " · x to stop · Enter to view" : ""} · Esc to close`)}
+      <Text bold={expanded}>
+        {marker(pick === "earlier")}
+        {`${expanded ? "" : "  "}Earlier in this session (${earlier.length})`}
+      </Text>
+      {expanded ? earlier.map(ended) : null}
+      {hint(`↑/↓ to navigate${actions} · Esc to close`)}
     </Box>
   );
 }

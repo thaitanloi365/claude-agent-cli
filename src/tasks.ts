@@ -76,9 +76,9 @@ export class Tasks {
     return [...this.live].map((id) => this.all.get(id)!).filter((t) => !t.quiet);
   }
 
-  /** Background tasks that have ended this session. */
+  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells. */
   get earlier(): Task[] {
-    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)!).filter((t) => !t.quiet);
+    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)!).filter((t) => !t.quiet && t.type === "local_agent");
   }
 
   get(id: string): Task | undefined {

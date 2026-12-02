@@ -51,7 +51,7 @@ describe("Tasks", () => {
     feed(sys("background_tasks_changed", { tasks: [] }));
     expect(lines.filter(Boolean)).toEqual(['Agent "Wait a bit" finished · 1m 6s', 'Background command "Sleep a while" completed (exit code 0)']);
     expect(tasks.background).toEqual([]);
-    expect(tasks.earlier.map((t) => [t.id, t.status])).toEqual([["b1", "completed"], ["a1", "completed"]]);
+    expect(tasks.earlier.map((t) => [t.id, t.status])).toEqual([["a1", "completed"]]); // agents only, as in Claude Code
   });
 
   test("a stopped agent says so; a lost connection empties the list", () => {

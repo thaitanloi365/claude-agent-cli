@@ -1600,9 +1600,9 @@ var Tasks = class {
   get background() {
     return [...this.live].map((id) => this.all.get(id)).filter((t) => !t.quiet);
   }
-  /** Background tasks that have ended this session. */
+  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells. */
   get earlier() {
-    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)).filter((t) => !t.quiet);
+    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)).filter((t) => !t.quiet && t.type === "local_agent");
   }
   get(id) {
     return this.all.get(id);
@@ -1938,9 +1938,13 @@ function TasksDialog({ tasks, onStop, onClose }) {
   const shells = tasks.background.filter((t) => !isAgent(t));
   const agents = tasks.background.filter(isAgent);
   const rows = [...shells, ...agents];
+  const earlier = tasks.earlier;
+  const [expanded, setExpanded] = useState2(false);
+  const picks = [...rows, "earlier", ...expanded ? earlier : []];
   const [index, setIndex] = useState2(0);
   const [open, setOpen] = useState2(null);
-  const at2 = Math.min(index, Math.max(0, rows.length - 1));
+  const at2 = Math.min(index, picks.length - 1);
+  const pick = picks[at2];
   const shown = open ? tasks.get(open) : void 0;
   useInput2((input, key) => {
     if (key.escape) return onClose();
@@ -1950,11 +1954,14 @@ function TasksDialog({ tasks, onStop, onClose }) {
       else if (key.return || input === " ") onClose();
       return;
     }
-    const row2 = rows[at2];
     if (key.upArrow) setIndex(Math.max(0, at2 - 1));
-    else if (key.downArrow) setIndex(Math.min(rows.length - 1, at2 + 1));
-    else if (row2 && input === "x") onStop(row2.id);
-    else if (row2 && key.return) setOpen(row2.id);
+    else if (key.downArrow) setIndex(Math.min(picks.length - 1, at2 + 1));
+    else if (pick === "earlier") {
+      if (!key.return || !earlier.length) return;
+      setExpanded(!expanded);
+      if (!expanded) setIndex(at2 + 1);
+    } else if (pick && input === "x" && pick.status === "running") onStop(pick.id);
+    else if (pick && key.return) setOpen(pick.id);
   });
   const hint = (text2) => /* @__PURE__ */ jsx3(Text3, { italic: true, color: theme.secondary, children: text2 });
   if (shown) {
@@ -1988,19 +1995,32 @@ function TasksDialog({ tasks, onStop, onClose }) {
       hint(`\u2190 to go back${stop} \xB7 Enter/Space to close \xB7 Esc to close`)
     ] });
   }
-  const nameWidth = Math.min(40, Math.max(0, ...rows.map((t) => taskName(t).length)));
+  const nameWidth = Math.min(40, Math.max(0, ...[...rows, ...expanded ? earlier : []].map((t) => taskName(t).length)));
+  const fit = (name) => (name.length > nameWidth ? name.slice(0, nameWidth - 1) + "\u2026" : name).padEnd(nameWidth);
+  const marker = (picked) => /* @__PURE__ */ jsx3(Text3, { color: theme.permission, children: picked ? "\u276F " : "  " });
   const row = (t) => {
-    const picked = t.id === rows[at2]?.id;
+    const picked = t === pick;
     const parent = t.parentTaskId ? tasks.get(t.parentTaskId) : void 0;
     const extra = isAgent(t) ? t.model : parent ? `${parent.subagentType || parent.description} subagent` : "";
     const name = taskName(t);
     return /* @__PURE__ */ jsxs3(Text3, { wrap: "truncate-end", children: [
-      /* @__PURE__ */ jsx3(Text3, { color: theme.permission, children: picked ? "\u276F " : "  " }),
+      marker(picked),
       /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: "\u23FA " }),
-      /* @__PURE__ */ jsx3(Text3, { color: picked ? theme.permission : void 0, children: (name.length > nameWidth ? name.slice(0, nameWidth - 1) + "\u2026" : name).padEnd(nameWidth) }),
+      /* @__PURE__ */ jsx3(Text3, { color: picked ? theme.permission : void 0, children: fit(name) }),
       /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: `   ${[t.status, extra].filter(Boolean).join(" \xB7 ")}` })
     ] }, t.id);
   };
+  const ago = (time) => `${duration(Date.now() - time)} ago`;
+  const ended = (t) => {
+    const picked = t === pick;
+    const when = [t.subagentType, t.status === "completed" ? "" : t.status, `started ${ago(t.startedAt)}`, `last active ${ago(t.endedAt || t.startedAt)}`];
+    return /* @__PURE__ */ jsxs3(Text3, { wrap: "truncate-end", children: [
+      marker(picked),
+      /* @__PURE__ */ jsx3(Text3, { color: picked ? theme.permission : void 0, children: `  ${fit(taskName(t))}` }),
+      /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: `   ${when.filter(Boolean).join(" \xB7 ")}` })
+    ] }, t.id);
+  };
+  const actions = pick === "earlier" ? earlier.length ? ` \xB7 Enter to ${expanded ? "collapse" : "expand"}` : "" : `${pick?.status === "running" ? " \xB7 x to stop" : ""} \xB7 Enter to view`;
   return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", paddingX: 2, marginTop: 1, children: [
     /* @__PURE__ */ jsx3(Text3, { bold: true, color: theme.permission, children: "Background" }),
     /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: plural(rows.length, "background task") }),
@@ -2008,8 +2028,12 @@ function TasksDialog({ tasks, onStop, onClose }) {
     shells.map(row),
     agents.length ? /* @__PURE__ */ jsx3(Text3, { bold: true, children: "  Background agents" }) : null,
     agents.map(row),
-    /* @__PURE__ */ jsx3(Text3, { children: `    Earlier in this session (${tasks.earlier.length})` }),
-    hint(`\u2191/\u2193 to navigate${rows.length ? " \xB7 x to stop \xB7 Enter to view" : ""} \xB7 Esc to close`)
+    /* @__PURE__ */ jsxs3(Text3, { bold: expanded, children: [
+      marker(pick === "earlier"),
+      `${expanded ? "" : "  "}Earlier in this session (${earlier.length})`
+    ] }),
+    expanded ? earlier.map(ended) : null,
+    hint(`\u2191/\u2193 to navigate${actions} \xB7 Esc to close`)
   ] });
 }
 
