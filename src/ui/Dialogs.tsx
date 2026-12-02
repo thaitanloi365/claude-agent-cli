@@ -150,7 +150,10 @@ export function TasksDialog({ tasks, onStop, onForeground, onClose }: { tasks: T
       setExpanded(!expanded);
       if (!expanded) setIndex(at + 1); // opening it moves to its first agent, as in Claude Code
     } else if (pick && input === "x" && pick.status === "running") onStop(pick.id);
-    else if (pick && key.return) setOpen(pick.id);
+    else if (pick && key.return) {
+      if (earlier.includes(pick)) onForeground(pick.id); // a finished agent opens its view, as in Claude Code
+      else setOpen(pick.id);
+    }
   });
 
   const hint = (text: string) => (

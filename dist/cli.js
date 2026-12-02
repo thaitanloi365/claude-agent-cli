@@ -2017,7 +2017,10 @@ function TasksDialog({ tasks, onStop, onForeground, onClose }) {
       setExpanded(!expanded);
       if (!expanded) setIndex(at2 + 1);
     } else if (pick && input === "x" && pick.status === "running") onStop(pick.id);
-    else if (pick && key.return) setOpen(pick.id);
+    else if (pick && key.return) {
+      if (earlier.includes(pick)) onForeground(pick.id);
+      else setOpen(pick.id);
+    }
   });
   const hint = (text2) => /* @__PURE__ */ jsx3(Text3, { italic: true, color: theme.secondary, children: text2 });
   if (shown) {
@@ -3043,7 +3046,7 @@ function AgentRows({ agents, tasks, viewing, width }) {
       const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.summary || t.description;
       return /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
         /* @__PURE__ */ jsx6(Text6, { bold: t.id === viewing, color: t.id === viewing ? void 0 : theme.secondary, wrap: "truncate-end", children: `${t.id === viewing ? "\u23FA" : "\u25EF"} ${t.subagentType || "agent"}  ${what}` }),
-        waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: tasks.idle(t) ? "waiting" : `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
+        waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: tasks.idle(t) ? "waiting" : `${duration((t.status === "running" ? Date.now() : t.endedAt) - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
       ] }, t.id);
     })
   ] });

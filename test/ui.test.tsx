@@ -252,13 +252,20 @@ describe("App", () => {
     expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand · Esc to close");
     await type(stdin, KEYS.enter);
     expect(plain()).toMatch(/\n    Earlier in this session \(1\)\n  ❯   Wait a bit +general-purpose · started \d+s ago · last active \d+s ago\n  ↑\/↓ to navigate · Enter to view · Esc/);
-    await type(stdin, KEYS.enter);
-    expect(plain()).toContain("Wait a bit\n  general-purpose · ");
-    expect(plain()).toContain("← to go back · f to foreground · Enter/Space to close");
-    await type(stdin, KEYS.left, KEYS.up, KEYS.enter);
+    await type(stdin, KEYS.up, KEYS.enter); // Enter on the heading folds it again
     expect(plain()).toContain("  ❯   Earlier in this session (1)\n  ↑/↓ to navigate · Enter to expand");
+    await type(stdin, KEYS.enter, KEYS.enter); // unfold; Enter on the finished agent opens its view, as in Claude Code
+    await tick(150);
+    expect(plain()).toContain('Viewing "Wait a bit" · ← to return to main');
+    const ran = plain().match(/⏺ general-purpose  Polling task output for completion +(\d+s) · ↓ 900 tokens$/)?.[1];
+    expect(ran).toBeDefined();
+    await tick(1100);
+    expect(plain()).toEndWith(`${ran} · ↓ 900 tokens`); // finished: how long it ran, not a clock still counting
+    await type(stdin, KEYS.left);
+    await tick(150);
+    expect(plain()).not.toContain("Viewing");
     session.close();
-  });
+  }, 15_000); // waits out the rows' one-second redraws
 
   test("an agent waiting on its own background shell shows Claude Code's waiting row", async () => {
     const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };

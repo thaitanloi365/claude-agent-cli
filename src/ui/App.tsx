@@ -789,7 +789,8 @@ function AgentRows({ agents, tasks, viewing, width }: { agents: Task[]; tasks: T
             {waiting ? null : (
               <Box flexShrink={0} marginLeft={2}>
                 <Text color={theme.secondary}>
-                  {tasks.idle(t) ? "waiting" : `${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}
+                  {/* a finished agent (the one on screen) shows how long it ran, as in Claude Code, not a clock still counting */}
+                  {tasks.idle(t) ? "waiting" : `${duration((t.status === "running" ? Date.now() : t.endedAt) - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}
                 </Text>
               </Box>
             )}
