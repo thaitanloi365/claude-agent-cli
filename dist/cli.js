@@ -206,8 +206,14 @@ function table(title, head, rows, columns = process.stdout.columns || 100) {
   const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
   for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
     const widest = widths.indexOf(Math.max(...widths));
-    if (widths[widest] <= 8) break;
+    if (widths[widest] <= 12) break;
     widths[widest]--;
+  }
+  if (widths.reduce((a, b) => a + b, 0) + head.length + 1 > columns) {
+    const fit = (text2, indent) => wrapAnsi(text2, Math.max(10, columns - indent.length), { hard: true }).replace(/^/gm, indent);
+    const body2 = rows.map(([first = "", ...rest]) => [fit(first, ""), ...rest.map((cell, i) => fit(`${chalk.dim(`${head[i + 1]}:`)} ${cell}`, "  "))].join("\n"));
+    return `${chalk.italic(title)}
+${body2.join("\n")}`;
   }
   const t = new Table({
     head: head.map((h) => chalk.bold.cyan(h)),

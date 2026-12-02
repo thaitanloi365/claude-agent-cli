@@ -84,8 +84,14 @@ export function table(title: string, head: string[], rows: string[][], columns =
   // Trim the widest column a cell at a time, so a narrow terminal (a phone) narrows every wide column, not just one.
   for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
     const widest = widths.indexOf(Math.max(...widths));
-    if (widths[widest]! <= 8) break;
+    if (widths[widest]! <= 12) break; // narrower cells cut most values to a few letters
     widths[widest]!--;
+  }
+  // Too narrow for the grid even then: list each row as "Heading: value" lines, which stay readable at any width.
+  if (widths.reduce((a, b) => a + b, 0) + head.length + 1 > columns) {
+    const fit = (text: string, indent: string) => wrapAnsi(text, Math.max(10, columns - indent.length), { hard: true }).replace(/^/gm, indent);
+    const body = rows.map(([first = "", ...rest]) => [fit(first, ""), ...rest.map((cell, i) => fit(`${chalk.dim(`${head[i + 1]}:`)} ${cell}`, "  "))].join("\n"));
+    return `${chalk.italic(title)}\n${body.join("\n")}`;
   }
   const t = new Table({
     head: head.map((h) => chalk.bold.cyan(h)),

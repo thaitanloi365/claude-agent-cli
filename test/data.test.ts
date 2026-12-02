@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig } from "../src/config.ts";
-import { discoverAllMcpServers, getActiveMcpServers } from "../src/mcp.ts";
+import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata } from "../src/skills.ts";
 import { BUILTIN_AGENTS, getAgentDefinitions, getAgentSpec, loadCustomAgents } from "../src/subagents.ts";
@@ -106,6 +106,16 @@ describe("mcp", () => {
     mkdirSync(join(project, ".claude"));
     writeFileSync(join(project, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: [] }, hooks: {}, srv: { command: "x" } }));
     expect(Object.keys(discoverAllMcpServers(project))).toEqual(["srv"]);
+  });
+
+  test("the table is a grid where it fits and a list on a phone-width terminal", () => {
+    const servers = { hub: { command: "/opt/homebrew/bin/mcp-hub", args: ["serve"], _source: "~/.claude.json" } };
+    for (const columns of [100, 40, 32]) {
+      const lines = renderMcpTable(servers, columns).split("\n");
+      expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(columns);
+      expect(lines.some((l) => l.startsWith("┌"))).toBe(columns === 100);
+      for (const value of ["hub", "/opt/homebrew/bin/mcp-hub", "serve", "~/.claude.json"]) expect(lines.join(" ")).toContain(value);
+    }
   });
 });
 
