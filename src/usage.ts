@@ -90,7 +90,8 @@ export function getTokenTotals() {
 
 const n = (value: number) => value.toLocaleString("en-US");
 
-export function creditDashboard(): string {
+/** The spend panel with the numbers as of now; the returned function draws it at a width, so a resize can redraw it. */
+export function creditDashboard(): (columns?: number) => string {
   const tokens = getTokenTotals();
   const rows: [string, string][] = [
     ["This Month:", chalk.bold(`$${getMonthSpent().toFixed(4)} USD`)],
@@ -105,10 +106,9 @@ export function creditDashboard(): string {
     ["", chalk.dim("Other apps on the same Console org draw from the same balance.")],
   ];
   const width = Math.max(...rows.map(([label]) => label.length));
-  return panel(
-    rows.map(([label, value]) => `${chalk.bold(label.padEnd(width))}  ${value}`),
-    { title: chalk.bold.blue("cagent spend"), color: "blue", subtitle: chalk.dim(`${loadLedger().length} queries logged`) },
-  );
+  const lines = rows.map(([label, value]) => `${chalk.bold(label.padEnd(width))}  ${value}`);
+  const subtitle = chalk.dim(`${loadLedger().length} queries logged`);
+  return (columns) => panel(lines, { title: chalk.bold.blue("cagent spend"), color: "blue", subtitle, columns });
 }
 
 export function recentActivity(limit = 8): string {

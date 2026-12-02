@@ -11,7 +11,7 @@ export type Item =
   | { kind: "result"; toolUseId: string | null; name: string; text: string; isError: boolean; showName: boolean; parentId: string | null }
   | { kind: "note"; text: string; color?: string }
   | { kind: "error"; title: string; message: string; hint?: string }
-  | { kind: "ansi"; text: string }
+  | { kind: "ansi"; render: (columns: number) => string } // drawn again at the new width when the terminal resizes
   | { kind: "shell"; command: string; output: string; code: number }
   | { kind: "banner"; model: string; agent: string; mode: string; cwd: string };
 

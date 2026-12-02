@@ -356,21 +356,27 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       case "/exit":
         quit();
         return true;
-      case "/help":
-        add({ kind: "ansi", text: helpTable(session.commands.length) });
+      case "/help": {
+        const count = session.commands.length;
+        add({ kind: "ansi", render: (columns) => helpTable(count, columns) });
         return true;
+      }
       case "/credits":
-        add({ kind: "ansi", text: creditDashboard() });
+        add({ kind: "ansi", render: creditDashboard() });
         return true;
       case "/cost":
         note(`${chalk.bold("Total spent so far:")} ${chalk.bold.red(`$${getTotalSpent().toFixed(4)}`)}`);
         return true;
-      case "/skills":
-        add({ kind: "ansi", text: renderSkillsTable(discoverAllSkills(session.cwd)) });
+      case "/skills": {
+        const skills = discoverAllSkills(session.cwd);
+        add({ kind: "ansi", render: (columns) => renderSkillsTable(skills, columns) });
         return true;
-      case "/mcp":
-        add({ kind: "ansi", text: renderMcpTable(discoverAllMcpServers(session.cwd)) });
+      }
+      case "/mcp": {
+        const servers = discoverAllMcpServers(session.cwd);
+        add({ kind: "ansi", render: (columns) => renderMcpTable(servers, columns) });
         return true;
+      }
       case "/clear":
         setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
         reprint();

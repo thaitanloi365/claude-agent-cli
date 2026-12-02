@@ -204,10 +204,10 @@ function panel(lines, opts = {}) {
 }
 function table(title, head, rows, columns = process.stdout.columns || 100) {
   const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
-  const over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns;
-  if (over > 0) {
+  for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
     const widest = widths.indexOf(Math.max(...widths));
-    widths[widest] = Math.max(12, widths[widest] - over);
+    if (widths[widest] <= 8) break;
+    widths[widest]--;
   }
   const t = new Table({
     head: head.map((h) => chalk.bold.cyan(h)),
@@ -336,7 +336,7 @@ function getActiveMcpServers(filterNames, projectRoot) {
   }
   return active;
 }
-function renderMcpTable(servers) {
+function renderMcpTable(servers, columns) {
   const names = Object.keys(servers).sort();
   const rows = names.length ? names.map((name) => {
     const s = servers[name];
@@ -344,7 +344,7 @@ function renderMcpTable(servers) {
     if (args.length > 30) args = args.slice(0, 27) + "...";
     return [chalk2.bold.green(`${name}${s.disabled ? chalk2.red(" (disabled)") : ""}`), String(s.command ?? s.url ?? "-"), chalk2.dim(args), chalk2.cyan(s._source ?? "Unknown")];
   }) : [["-", "No MCP servers configured", "-", "-"]];
-  return table("Configured MCP Servers", ["Server Name", "Command / Executable", "Args / Details", "Source"], rows);
+  return table("Configured MCP Servers", ["Server Name", "Command / Executable", "Args / Details", "Source"], rows, columns);
 }
 
 // src/permissions.ts
@@ -497,14 +497,14 @@ function discoverAllSkills(projectRoot) {
   }
   return skills;
 }
-function renderSkillsTable(skills) {
+function renderSkillsTable(skills, columns) {
   const names = Object.keys(skills).sort();
   const rows = names.length ? names.map((name) => {
     const info = skills[name];
     const desc = info.description.length > 65 ? info.description.slice(0, 62) + "..." : info.description;
     return [chalk3.bold.green(name), desc, chalk3.dim((info.source ?? "").replace(HOME, "~"))];
   }) : [["-", "No skills discovered in system or workspace", "-"]];
-  return table("Available Skills", ["Skill Name", "Description", "Source"], rows);
+  return table("Available Skills", ["Skill Name", "Description", "Source"], rows, columns);
 }
 
 // src/subagents.ts
@@ -648,10 +648,9 @@ function creditDashboard() {
     ["", chalk4.dim("Other apps on the same Console org draw from the same balance.")]
   ];
   const width = Math.max(...rows.map(([label]) => label.length));
-  return panel(
-    rows.map(([label, value]) => `${chalk4.bold(label.padEnd(width))}  ${value}`),
-    { title: chalk4.bold.blue("cagent spend"), color: "blue", subtitle: chalk4.dim(`${loadLedger().length} queries logged`) }
-  );
+  const lines = rows.map(([label, value]) => `${chalk4.bold(label.padEnd(width))}  ${value}`);
+  const subtitle = chalk4.dim(`${loadLedger().length} queries logged`);
+  return (columns) => panel(lines, { title: chalk4.bold.blue("cagent spend"), color: "blue", subtitle, columns });
 }
 function recentActivity(limit = 8) {
   const records = loadLedger().slice(-limit).reverse();
@@ -1513,14 +1512,14 @@ function clipboardImage(run = spawnSync) {
     return null;
   }
 }
-function helpTable(sdkCommands) {
+function helpTable(sdkCommands, columns) {
   const rows = Object.entries(COMMANDS).map(([name, [hint, desc]]) => {
     const names = [name, ...Object.entries(ALIASES).filter(([, target]) => target === name).map(([alias]) => alias)].join(", ");
     return [chalk6.bold(`${names} ${hint}`.trim()), chalk6.dim(desc)];
   });
   if (sdkCommands) rows.push([chalk6.bold("/compact, /init, \u2026"), chalk6.dim(`${sdkCommands} Claude Code commands and skills; type / to browse`)]);
   rows.push(...SHORTCUTS.map(([key, desc]) => [chalk6.bold(key), chalk6.dim(desc)]));
-  return table("Slash Commands", ["Command", "Description"], rows);
+  return table("Slash Commands", ["Command", "Description"], rows, columns);
 }
 var SHORTCUTS = [
   ["@path", "Mention a file; Tab or arrows pick from the menu"],
@@ -1836,7 +1835,7 @@ function ItemView({ item, width }) {
     case "error":
       return /* @__PURE__ */ jsx3(Text3, { children: panel([chalk7.bold.red(item.message), ...item.hint ? ["", `${chalk7.cyan("Tip:")} ${item.hint}`] : []], { title: chalk7.bold.red(`\u2716 ${item.title}`), color: "red" }) });
     case "ansi":
-      return /* @__PURE__ */ jsx3(Text3, { children: item.text });
+      return /* @__PURE__ */ jsx3(Text3, { children: item.render(width) });
     case "shell":
       return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", marginTop: 1, children: [
         /* @__PURE__ */ jsxs3(Text3, { children: [
@@ -2380,21 +2379,27 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
       case "/exit":
         quit();
         return true;
-      case "/help":
-        add({ kind: "ansi", text: helpTable(session.commands.length) });
+      case "/help": {
+        const count = session.commands.length;
+        add({ kind: "ansi", render: (columns2) => helpTable(count, columns2) });
         return true;
+      }
       case "/credits":
-        add({ kind: "ansi", text: creditDashboard() });
+        add({ kind: "ansi", render: creditDashboard() });
         return true;
       case "/cost":
         note(`${chalk8.bold("Total spent so far:")} ${chalk8.bold.red(`$${getTotalSpent().toFixed(4)}`)}`);
         return true;
-      case "/skills":
-        add({ kind: "ansi", text: renderSkillsTable(discoverAllSkills(session.cwd)) });
+      case "/skills": {
+        const skills = discoverAllSkills(session.cwd);
+        add({ kind: "ansi", render: (columns2) => renderSkillsTable(skills, columns2) });
         return true;
-      case "/mcp":
-        add({ kind: "ansi", text: renderMcpTable(discoverAllMcpServers(session.cwd)) });
+      }
+      case "/mcp": {
+        const servers = discoverAllMcpServers(session.cwd);
+        add({ kind: "ansi", render: (columns2) => renderMcpTable(servers, columns2) });
         return true;
+      }
       case "/clear":
         setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
         reprint();
@@ -2888,7 +2893,7 @@ async function subcommand(name, args, f) {
     case "credits":
     case "balance":
     case "usage":
-      console.log(creditDashboard() + "\n\n" + recentActivity());
+      console.log(creditDashboard()() + "\n\n" + recentActivity());
       return true;
     case "auth":
       if (action === "login") {

@@ -103,7 +103,7 @@ export function discoverAllSkills(projectRoot?: string): Record<string, SkillInf
   return skills;
 }
 
-export function renderSkillsTable(skills: Record<string, SkillInfo>): string {
+export function renderSkillsTable(skills: Record<string, SkillInfo>, columns?: number): string {
   const names = Object.keys(skills).sort();
   const rows = names.length
     ? names.map((name) => {
@@ -112,5 +112,5 @@ export function renderSkillsTable(skills: Record<string, SkillInfo>): string {
         return [chalk.bold.green(name), desc, chalk.dim((info.source ?? "").replace(HOME, "~"))];
       })
     : [["-", "No skills discovered in system or workspace", "-"]];
-  return table("Available Skills", ["Skill Name", "Description", "Source"], rows);
+  return table("Available Skills", ["Skill Name", "Description", "Source"], rows, columns);
 }

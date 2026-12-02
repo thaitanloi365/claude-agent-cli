@@ -284,14 +284,14 @@ export function clipboardImage(run: typeof spawnSync = spawnSync): Buffer | null
   }
 }
 
-export function helpTable(sdkCommands: number): string {
+export function helpTable(sdkCommands: number, columns?: number): string {
   const rows = Object.entries(COMMANDS).map(([name, [hint, desc]]) => {
     const names = [name, ...Object.entries(ALIASES).filter(([, target]) => target === name).map(([alias]) => alias)].join(", ");
     return [chalk.bold(`${names} ${hint}`.trim()), chalk.dim(desc)];
   });
   if (sdkCommands) rows.push([chalk.bold("/compact, /init, …"), chalk.dim(`${sdkCommands} Claude Code commands and skills; type / to browse`)]);
   rows.push(...SHORTCUTS.map(([key, desc]) => [chalk.bold(key), chalk.dim(desc)]));
-  return table("Slash Commands", ["Command", "Description"], rows);
+  return table("Slash Commands", ["Command", "Description"], rows, columns);
 }
 
 export const SHORTCUTS: [string, string][] = [

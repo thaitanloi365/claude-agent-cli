@@ -218,6 +218,21 @@ describe("App", () => {
     session.close();
   });
 
+  test("/help draws its table again at the new width", async () => {
+    const { stdin, stdout, frames, session } = app(() => [{ type: "system", subtype: "init", session_id: "s1" } as any]);
+    await tick(30);
+    await type(stdin, "/help", KEYS.enter);
+    await tick(30);
+    Object.defineProperty(stdout, "columns", { value: 40 });
+    stdout.emit("resize");
+    await tick(150);
+    const after = frames.slice(frames.lastIndexOf("\x1b[2J\x1b[3J\x1b[H")).join("\n").split("\n");
+    const top = after.find((line) => line.startsWith("┌"));
+    expect(top).toMatch(/^┌─+┬─+┐$/);
+    expect(top!.length).toBe(40);
+    session.close();
+  });
+
   test("Esc interrupts a running turn", async () => {
     const { stdin, sdk, session, lastFrame } = app(() => [{ type: "system", subtype: "init", session_id: "s1" } as any]);
     await tick(30);

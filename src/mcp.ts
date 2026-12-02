@@ -58,7 +58,7 @@ export function getActiveMcpServers(filterNames?: string[] | null, projectRoot?:
   return active;
 }
 
-export function renderMcpTable(servers: Record<string, McpEntry>): string {
+export function renderMcpTable(servers: Record<string, McpEntry>, columns?: number): string {
   const names = Object.keys(servers).sort();
   const rows = names.length
     ? names.map((name) => {
@@ -68,5 +68,5 @@ export function renderMcpTable(servers: Record<string, McpEntry>): string {
         return [chalk.bold.green(`${name}${s.disabled ? chalk.red(" (disabled)") : ""}`), String(s.command ?? s.url ?? "-"), chalk.dim(args), chalk.cyan(s._source ?? "Unknown")];
       })
     : [["-", "No MCP servers configured", "-", "-"]];
-  return table("Configured MCP Servers", ["Server Name", "Command / Executable", "Args / Details", "Source"], rows);
+  return table("Configured MCP Servers", ["Server Name", "Command / Executable", "Args / Details", "Source"], rows, columns);
 }

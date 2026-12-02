@@ -81,10 +81,11 @@ export function panel(lines: string[], opts: { title?: string; subtitle?: string
 /** A titled table with dim borders, as the rich tables of the Python cagent looked; it fits the terminal. */
 export function table(title: string, head: string[], rows: string[][], columns = process.stdout.columns || 100): string {
   const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
-  const over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns;
-  if (over > 0) {
+  // Trim the widest column a cell at a time, so a narrow terminal (a phone) narrows every wide column, not just one.
+  for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
     const widest = widths.indexOf(Math.max(...widths));
-    widths[widest] = Math.max(12, widths[widest]! - over);
+    if (widths[widest]! <= 8) break;
+    widths[widest]!--;
   }
   const t = new Table({
     head: head.map((h) => chalk.bold.cyan(h)),

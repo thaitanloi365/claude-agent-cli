@@ -176,7 +176,7 @@ export function ItemView({ item, width }: { item: Entry; width: number }) {
         </Text>
       );
     case "ansi":
-      return <Text>{item.text}</Text>;
+      return <Text>{item.render(width)}</Text>;
     case "shell":
       return (
         <Box flexDirection="column" marginTop={1}>
