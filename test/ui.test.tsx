@@ -321,6 +321,7 @@ describe("App", () => {
     expect(drawn()).not.toContain("> go"); // main's transcript is off the screen
     expect(plain()).toContain("Bash(echo still going)"); // still running: drawn live, not in scrollback yet
     expect(plain()).toContain('Viewing "Wait a bit" · ← to return to main');
+    expect(plain()).toMatch(/\n[·✢✳✶✻✽] \S+… \(\d+s\)\n/); // the agent's own spinner, no esc hint: esc leaves the view
     expect(plain()).toMatch(/◯ main\n  ⏺ general-purpose  Wait a bit/);
     await type(stdin, "x"); // typing does nothing here: the view is read-only
     expect(plain()).toContain('Viewing "Wait a bit"');
@@ -328,6 +329,7 @@ describe("App", () => {
     await tick(150);
     expect(drawn()).toContain("> go");
     expect(drawn()).not.toContain("> Run sleep 15");
+    expect(plain()).not.toMatch(/… \(\d+s\)/);
     expect(plain()).toMatch(/⏺ main\n  ◯ general-purpose  Wait a bit/);
     expect(plain()).not.toContain("Viewing");
     session.close();

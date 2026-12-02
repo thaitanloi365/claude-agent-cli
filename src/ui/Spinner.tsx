@@ -13,13 +13,13 @@ export const VERBS = [
   "Percolating", "Cooking", "Weaving", "Computing", "Untangling", "Hatching", "Conjuring", "Whittling",
 ];
 
-export function Spinner({ startedAt, tokens, interrupting }: { startedAt: number; tokens: number; interrupting: boolean }) {
+/** `hint` ends the parenthesis ("esc to interrupt"); an agent's view has none, as in Claude Code. */
+export function Spinner({ startedAt, tokens, hint }: { startedAt: number; tokens: number; hint?: string }) {
   const { frame } = useAnimation({ interval: 120 });
   const verb = useMemo(() => VERBS[Math.floor(Math.random() * VERBS.length)]!, [startedAt]);
   const seconds = Math.floor((Date.now() - startedAt) / 1000);
   // A light band moves across the verb, like Claude Code's shimmer.
   const band = frame % (verb.length + 6);
-  const hint = interrupting ? "esc again to force" : "esc to interrupt";
   return (
     <Box marginTop={1}>
       <Text color={theme.claude}>{FRAMES[frame % FRAMES.length]} </Text>
@@ -33,7 +33,7 @@ export function Spinner({ startedAt, tokens, interrupting }: { startedAt: number
       <Text color={theme.secondary}>
         {` (${seconds}s`}
         {tokens > 0 ? ` · ↓ ${shortCount(tokens)} tokens` : ""}
-        {` · ${hint})`}
+        {hint ? ` · ${hint})` : ")"}
       </Text>
     </Box>
   );

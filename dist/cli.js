@@ -2399,12 +2399,11 @@ var VERBS = [
   "Conjuring",
   "Whittling"
 ];
-function Spinner({ startedAt, tokens, interrupting }) {
+function Spinner({ startedAt, tokens, hint }) {
   const { frame } = useAnimation2({ interval: 120 });
   const verb = useMemo2(() => VERBS[Math.floor(Math.random() * VERBS.length)], [startedAt]);
   const seconds = Math.floor((Date.now() - startedAt) / 1e3);
   const band = frame % (verb.length + 6);
-  const hint = interrupting ? "esc again to force" : "esc to interrupt";
   return /* @__PURE__ */ jsxs5(Box5, { marginTop: 1, children: [
     /* @__PURE__ */ jsxs5(Text5, { color: theme.claude, children: [
       FRAMES[frame % FRAMES.length],
@@ -2414,7 +2413,7 @@ function Spinner({ startedAt, tokens, interrupting }) {
     /* @__PURE__ */ jsxs5(Text5, { color: theme.secondary, children: [
       ` (${seconds}s`,
       tokens > 0 ? ` \xB7 \u2193 ${shortCount(tokens)} tokens` : "",
-      ` \xB7 ${hint})`
+      hint ? ` \xB7 ${hint})` : ")"
     ] })
   ] });
 }
@@ -2909,7 +2908,8 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
       /* @__PURE__ */ jsx6(Box6, { width: 2, flexShrink: 0, children: /* @__PURE__ */ jsx6(Text6, { children: "\u23FA" }) }),
       /* @__PURE__ */ jsx6(Text6, { children: tail(markdown(live.text, width - 2), width - 2, liveRows) })
     ] }) : null,
-    busy && !agentView && !dialog && !exiting ? /* @__PURE__ */ jsx6(Spinner, { startedAt: turnStart, tokens: Math.round(builder.streamedChars / 4), interrupting }) : null,
+    busy && !agentView && !dialog && !exiting ? /* @__PURE__ */ jsx6(Spinner, { startedAt: turnStart, tokens: Math.round(builder.streamedChars / 4), hint: interrupting ? "esc again to force" : "esc to interrupt" }) : null,
+    viewed?.status === "running" && !dialog && !exiting ? /* @__PURE__ */ jsx6(Spinner, { startedAt: viewed.startedAt, tokens: viewed.tokens }) : null,
     status ? /* @__PURE__ */ jsx6(StatusLine, { text: status }) : null,
     dialog?.kind === "permission" ? /* @__PURE__ */ jsx6(PermissionDialog, { request: dialog.request, onAnswer: dialog.resolve }) : null,
     dialog?.kind === "picker" ? /* @__PURE__ */ jsx6(PickerDialog, { title: dialog.title, options: dialog.options, initial: dialog.initial, onPick: dialog.resolve }) : null,

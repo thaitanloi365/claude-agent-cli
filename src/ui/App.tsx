@@ -606,7 +606,10 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         </Box>
       ) : null}
 
-      {busy && !agentView && !dialog && !exiting ? <Spinner startedAt={turnStart} tokens={Math.round(builder.streamedChars / 4)} interrupting={interrupting} /> : null}
+      {busy && !agentView && !dialog && !exiting ? (
+        <Spinner startedAt={turnStart} tokens={Math.round(builder.streamedChars / 4)} hint={interrupting ? "esc again to force" : "esc to interrupt"} />
+      ) : null}
+      {viewed?.status === "running" && !dialog && !exiting ? <Spinner startedAt={viewed.startedAt} tokens={viewed.tokens} /> : null}
       {status ? <StatusLine text={status} /> : null}
 
       {dialog?.kind === "permission" ? <PermissionDialog request={dialog.request} onAnswer={dialog.resolve} /> : null}
