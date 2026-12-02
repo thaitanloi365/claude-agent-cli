@@ -35,7 +35,7 @@ import { duration, taskLabel, Tasks, type Task } from "../tasks.ts";
 import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
 import { PermissionDialog, PickerDialog, TasksDialog } from "./Dialogs.tsx";
 import * as ed from "./editor.ts";
-import { agentTranscript, ItemView, plural, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
+import { agentTranscript, collapsedAs, ItemView, plural, ToolGroupView, ToolLine, type Entry, type ToolEntry, type ToolGroup } from "./ItemView.tsx";
 import { PromptInput } from "./PromptInput.tsx";
 import type { Option } from "./Select.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -104,7 +104,8 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     return () => void stdout.write("\x1b[23;0t");
   }, []);
   useEffect(() => void stdout.write(`\x1b]0;✳ ${title.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 80)}\x07`), [title]);
-  const pending = useRef<ToolEntry[]>([]);
+  const pending = useRef<(ToolEntry | ToolGroup)[]>([]);
+  const openGroup = useRef<ToolGroup | null>(null); // the group Claude's next read or command joins
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [live, setLive] = useState<Live>({ text: "", thinking: "" });
   const [busy, setBusy] = useState(false);
@@ -147,14 +148,38 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const fail = (title: string, error: unknown, hint?: string) =>
     add({ kind: "error", title, message: error instanceof Error ? error.message : String(error), hint });
 
-  // Tool calls wait in the live area until their result arrives, then go to scrollback with it.
+  // A group goes to scrollback once it is closed (Claude said something, or called another kind of tool) and none of its calls runs.
+  const settle = () => {
+    for (const g of [...pending.current])
+      if (g.kind === "toolGroup" && g !== openGroup.current && g.calls.every((c) => c.status !== "running")) {
+        pending.current.splice(pending.current.indexOf(g), 1);
+        add(g);
+      }
+  };
+  const closeGroup = () => {
+    openGroup.current = null;
+    settle();
+  };
+
+  // Tool calls wait in the live area until their result arrives, then go to scrollback with it; a grouped one waits for its group.
   const finishTool = (id: string, update: Partial<ToolEntry>) => {
-    const index = pending.current.findIndex((e) => e.call.id === id);
-    if (index < 0) return false;
-    const [entry] = pending.current.splice(index, 1);
-    add({ ...entry!, ...update });
+    const index = pending.current.findIndex((e) => e.kind === "toolEntry" && e.call.id === id);
+    if (index >= 0) {
+      const [entry] = pending.current.splice(index, 1);
+      add({ ...(entry as ToolEntry), ...update });
+    } else {
+      const grouped = pending.current.flatMap((e) => (e.kind === "toolGroup" ? e.calls : [])).find((e) => e.call.id === id);
+      if (!grouped) return false;
+      Object.assign(grouped, update);
+      settle();
+    }
     redraw();
     return true;
+  };
+  const stopPending = () => {
+    closeGroup();
+    const running = pending.current.flatMap((e) => (e.kind === "toolGroup" ? e.calls.filter((c) => c.status === "running") : [e]));
+    for (const entry of running) finishTool(entry.call.id, { status: "stopped" });
   };
 
   const sink = useMemo<Sink>(
@@ -162,10 +187,16 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       commit(item) {
         if (item.kind === "tool") {
           if (item.parentId) {
-            const parent = pending.current.find((e) => e.call.id === item.parentId); // none for a background agent: the Background dialog shows its steps
+            // none for a background agent: the Background dialog shows its steps
+            const parent = pending.current.find((e): e is ToolEntry => e.kind === "toolEntry" && e.call.id === item.parentId);
             if (parent) parent.subs.push(item);
           } else {
-            pending.current.push({ kind: "toolEntry", call: item, subs: [], status: "running" });
+            const entry: ToolEntry = { kind: "toolEntry", call: item, subs: [], status: "running", startedAt: Date.now() };
+            if (!collapsedAs(item)) {
+              closeGroup();
+              pending.current.push(entry);
+            } else if (openGroup.current) openGroup.current.calls.push(entry);
+            else pending.current.push((openGroup.current = { kind: "toolGroup", calls: [entry] }));
           }
           return redraw();
         }
@@ -175,6 +206,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
           const stopped = item.isError && interruptRef.current;
           if (finishTool(item.toolUseId, stopped ? { status: "stopped" } : { result: item, status: item.isError ? "error" : "done" })) return;
         }
+        closeGroup();
         add(item);
       },
       live: setLive,
@@ -184,7 +216,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const builder = useMemo(() => new TranscriptBuilder(sink, showThinking ?? session.config.show_thinking), []);
 
   const showTurnEnd = (usage: QueryUsage) => {
-    for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+    stopPending();
     if (interruptRef.current) note("  ⎿  Interrupted · What should Claude do instead?", theme.error);
     interruptRef.current = false;
     setInterrupting(false);
@@ -522,7 +554,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       interruptRef.current = false;
       setInterrupting(false);
       builder.endBlocks();
-      for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+      stopPending();
       note("Query cancelled.", "yellow");
       void withStatus("Reconnecting…", () => session.restart()).catch((error) => fail("Reconnect Failed", error));
     }
@@ -583,7 +615,11 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       {agentView?.open.map((entry, i) =>
         entry.kind === "toolEntry" ? <RunningTool key={entry.call.id} entry={entry} /> : <ItemView key={i} item={entry} width={width} />,
       )}
-      {agentView ? null : pending.current.map((entry) => <RunningTool key={entry.call.id} entry={entry} />)}
+      {agentView
+        ? null
+        : pending.current.map((entry) =>
+            entry.kind === "toolGroup" ? <ToolGroupView key={entry.calls[0]!.call.id} group={entry} /> : <RunningTool key={entry.call.id} entry={entry} />,
+          )}
 
       {agentView ? null : live.thinking ? (
         <Box flexDirection="column" marginTop={1}>

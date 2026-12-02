@@ -14,12 +14,11 @@ import { theme } from "./theme.ts";
 type ToolItem = Extract<Item, { kind: "tool" }>;
 type ResultItem = Extract<Item, { kind: "result" }>;
 
-/** A finished tool call: the call with its result (and any subagent work) under it. */
-export type ToolEntry = { kind: "toolEntry"; call: ToolItem; result?: ResultItem; subs: ToolItem[]; status: "running" | "done" | "error" | "stopped" };
+/** A finished tool call: the call with its result (and any subagent work) under it; `startedAt` while it runs, for its time. */
+export type ToolEntry = { kind: "toolEntry"; call: ToolItem; result?: ResultItem; subs: ToolItem[]; status: "running" | "done" | "error" | "stopped"; startedAt?: number };
 
-/** Claude Code's collapsed calls: the reads, searches, listings and shell commands between two things Claude said, as one line.
- * `since`: when the latest call still running began, 0 when none runs. */
-export type ToolGroup = { kind: "toolGroup"; calls: ToolEntry[]; since: number };
+/** Claude Code's collapsed calls: the reads, searches, listings and shell commands between two things Claude said, as one line. */
+export type ToolGroup = { kind: "toolGroup"; calls: ToolEntry[] };
 
 export type Entry = Item | ToolEntry | ToolGroup;
 
@@ -67,24 +66,30 @@ export function groupSummary(calls: ToolEntry[], running: boolean): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-/** A collapsed group, dim once its calls are done; while one runs, a blinking ⏺, how long it has run, and the call under it. */
+/** A collapsed group, grey once its calls are done; while one runs, a blinking ⏺, its description or the counts so far,
+ * how long it has run, and the call under it. */
 export function ToolGroupView({ group }: { group: ToolGroup }) {
-  const call = group.calls.findLast((e) => e.status === "running")?.call;
+  const running = group.calls.filter((e) => e.status === "running");
+  const call = running.at(-1)?.call;
   const { frame } = useAnimation({ interval: 500, isActive: Boolean(call) });
   const failed = group.calls.filter((e) => e.status === "error").length;
-  const elapsed = group.since ? Date.now() - group.since : 0;
+  const elapsed = call ? Date.now() - Math.max(...running.map((e) => e.startedAt ?? Date.now())) : 0;
   const time = elapsed >= 2000 ? duration(elapsed) : ""; // Claude Code shows no time for its first two seconds
+  const described = call?.name === "Bash" ? String(call.args.description ?? "") : "";
   return (
     <Box flexDirection="column" marginTop={1}>
       <Box>
         <Box width={2} flexShrink={0}>
           {call ? <Text color={frame % 2 ? theme.secondary : undefined}>⏺</Text> : null}
         </Box>
-        <Text dimColor={!call} wrap="truncate-end">
-          {groupSummary(group.calls, Boolean(call))}
+        <Text color={call ? undefined : theme.secondary} wrap="truncate-end">
+          {described ||
+            groupSummary(group.calls, Boolean(call))
+              .split(/(\d+)/)
+              .map((part, i) => (i % 2 ? <Text key={i} bold>{part}</Text> : part))}
           {!call && failed ? <Text color={theme.error}>{` · ${failed} failed`}</Text> : null}
-          {call ? <Text dimColor>{time ? ` · ${time}` : ""}</Text> : null}
-          {call ? "…" : ""}
+          {time ? <Text color={theme.secondary}>{` · ${time}`}</Text> : null}
+          {call && !described ? "…" : ""}
         </Text>
       </Box>
       {call ? <Hanging dim>{`${call.name === "Bash" ? `$ ${toolPreview(call.args)}` : toolPreview(call.args)}${time ? ` (${time})` : ""}`}</Hanging> : null}
@@ -206,7 +211,7 @@ export function agentTranscript(task: Task, showThinking: boolean): { done: Entr
     {
       commit(item) {
         if (item.kind === "tool") {
-          const entry: ToolEntry = { kind: "toolEntry", call: item, subs: [], status: "running" };
+          const entry: ToolEntry = { kind: "toolEntry", call: item, subs: [], status: "running", startedAt: task.inFlight.get(item.id)?.at };
           calls.set(item.id, entry);
           entries.push(entry);
         } else if (item.kind === "result" && item.toolUseId && calls.has(item.toolUseId)) {
@@ -225,9 +230,8 @@ export function agentTranscript(task: Task, showThinking: boolean): { done: Entr
     const last = grouped.at(-1);
     if (e.kind !== "toolEntry" || !collapsedAs(e.call)) grouped.push(e);
     else if (last?.kind === "toolGroup") last.calls.push(e);
-    else grouped.push({ kind: "toolGroup", calls: [e], since: 0 });
+    else grouped.push({ kind: "toolGroup", calls: [e] });
   }
-  for (const g of grouped) if (g.kind === "toolGroup") g.since = Math.max(0, ...g.calls.map((e) => (e.status === "running" ? (task.inFlight.get(e.call.id)?.at ?? 0) : 0)));
   const running = (e: Entry) => (e.kind === "toolEntry" && e.status === "running") || (e.kind === "toolGroup" && e.calls.some((c) => c.status === "running"));
   let cut = grouped.findIndex(running);
   // The last group can still take the agent's next read or command: it stays live (scrollback can't change) until the agent says something or ends.

@@ -118,7 +118,7 @@ describe("Tasks", () => {
     const a1 = tasks.get("a1")!;
     const steps = (entries: any[]) => entries.map((e) => (e.kind === "toolGroup" ? e.calls.map((c: ToolEntry) => `${c.call.args.command} ${c.status}`) : e.kind));
     expect(steps(agentTranscript(a1, true).open)).toEqual([["sleep 15 running"]]);
-    expect(agentTranscript(a1, true).open[0]).toMatchObject({ since: a1.inFlight.get("t3")!.at });
+    expect(agentTranscript(a1, true).open[0]).toMatchObject({ calls: [{ startedAt: a1.inFlight.get("t3")!.at }] });
     feed({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: "t3", content: "" }] } });
     expect(steps(agentTranscript(a1, true).open)).toEqual([["sleep 15 done"]]); // the agent's next command may join it
     feed({ type: "assistant", parent_tool_use_id: "t2", message: { content: [{ type: "text", text: "Now the second one." }] } });

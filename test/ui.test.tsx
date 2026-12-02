@@ -164,7 +164,7 @@ describe("App", () => {
   test("a turn shows the prompt, the tool call with its result, the reply and its cost", async () => {
     const { stdin, lastFrame, frames, session } = app(() => [
       { type: "system", subtype: "init", session_id: "s1" } as any,
-      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } } as any,
+      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "WebFetch", input: { url: "https://example.test" } }] } } as any,
       { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "calc.py" }] } } as any,
       { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Done **now**." }] } } as any,
       result({ total_cost_usd: 0.0123 }),
@@ -174,11 +174,39 @@ describe("App", () => {
     await tick(30);
     const screen = frames.join("\n");
     expect(screen).toContain("> list files");
-    expect(screen).toContain("Bash(ls)");
+    expect(screen).toContain("WebFetch(https://example.test)");
     expect(screen).toContain("⎿  calc.py");
     expect(screen).toContain("Done now.");
     expect(screen).toContain("✻ $0.0123");
     expect(lastFrame()).toContain("$0.0123 · month");
+    session.close();
+  });
+
+  test("reads, listings and shell commands between two replies are one line, as Claude Code collapses them", async () => {
+    const call = (id: string, name: string, input: Record<string, unknown>) => ({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input }] } }) as any;
+    const done = (id: string) => ({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } }) as any;
+    const { stdin, lastFrame, frames, sdk, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      call("t1", "Bash", { command: "ls", description: "List files" }),
+      done("t1"),
+      call("t2", "Read", { file_path: "/tmp/a.py" }),
+      done("t2"),
+      call("t3", "Bash", { command: "sleep 3", description: "Pause for 3 seconds" }),
+    ]);
+    await tick(30);
+    await type(stdin, "go", KEYS.enter);
+    await tick(50);
+    // While a call runs: its description, and the command under it.
+    expect(stripVTControlCharacters(lastFrame()!)).toMatch(/⏺ Pause for 3 seconds\n  ⎿  \$ sleep 3\n/);
+    sdk.instances[0]!.emit(done("t3"));
+    sdk.instances[0]!.emit(call("t4", "Edit", { file_path: "/tmp/a.py", old_string: "a", new_string: "b" })); // another kind of tool ends the group
+    sdk.instances[0]!.emit(done("t4"));
+    sdk.instances[0]!.emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "text", text: "Finished." }] } } as any);
+    sdk.instances[0]!.emit(result());
+    await tick(50);
+    const screen = stripVTControlCharacters(frames.join("\n"));
+    expect(screen).toMatch(/  Read 1 file, listed 1 directory, ran 1 shell command\n[^]*Edit\(\/tmp\/a\.py\)[^]*Finished\./);
+    expect(screen).not.toContain("Bash(");
     session.close();
   });
 
@@ -208,7 +236,7 @@ describe("App", () => {
     await type(stdin, "go", KEYS.enter);
     await tick(50);
     const plain = () => stripVTControlCharacters(lastFrame()!);
-    expect(frames.map(stripVTControlCharacters).join("\n")).toContain("⎿  Running in the background (↓ to manage)");
+    expect(frames.map(stripVTControlCharacters).join("\n")).toContain("  Ran 1 shell command\n"); // backgrounded, it still joins Claude Code's group
     expect(plain()).toContain("✻ Waiting for 1 background agent to finish");
     expect(plain()).toContain("ask before tools · 2 background tasks · ↓ to manage");
     expect(plain()).toMatch(/⏺ main\n\s+◯ general-purpose  Wait a bit\s+\d+s/);

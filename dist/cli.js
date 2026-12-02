@@ -1771,19 +1771,21 @@ function groupSummary(calls, running) {
   return text2.charAt(0).toUpperCase() + text2.slice(1);
 }
 function ToolGroupView({ group }) {
-  const call = group.calls.findLast((e) => e.status === "running")?.call;
+  const running = group.calls.filter((e) => e.status === "running");
+  const call = running.at(-1)?.call;
   const { frame } = useAnimation({ interval: 500, isActive: Boolean(call) });
   const failed = group.calls.filter((e) => e.status === "error").length;
-  const elapsed = group.since ? Date.now() - group.since : 0;
+  const elapsed = call ? Date.now() - Math.max(...running.map((e) => e.startedAt ?? Date.now())) : 0;
   const time = elapsed >= 2e3 ? duration(elapsed) : "";
+  const described = call?.name === "Bash" ? String(call.args.description ?? "") : "";
   return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", marginTop: 1, children: [
     /* @__PURE__ */ jsxs(Box, { children: [
       /* @__PURE__ */ jsx(Box, { width: 2, flexShrink: 0, children: call ? /* @__PURE__ */ jsx(Text, { color: frame % 2 ? theme.secondary : void 0, children: "\u23FA" }) : null }),
-      /* @__PURE__ */ jsxs(Text, { dimColor: !call, wrap: "truncate-end", children: [
-        groupSummary(group.calls, Boolean(call)),
+      /* @__PURE__ */ jsxs(Text, { color: call ? void 0 : theme.secondary, wrap: "truncate-end", children: [
+        described || groupSummary(group.calls, Boolean(call)).split(/(\d+)/).map((part, i) => i % 2 ? /* @__PURE__ */ jsx(Text, { bold: true, children: part }, i) : part),
         !call && failed ? /* @__PURE__ */ jsx(Text, { color: theme.error, children: ` \xB7 ${failed} failed` }) : null,
-        call ? /* @__PURE__ */ jsx(Text, { dimColor: true, children: time ? ` \xB7 ${time}` : "" }) : null,
-        call ? "\u2026" : ""
+        time ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: ` \xB7 ${time}` }) : null,
+        call && !described ? "\u2026" : ""
       ] })
     ] }),
     call ? /* @__PURE__ */ jsx(Hanging, { dim: true, children: `${call.name === "Bash" ? `$ ${toolPreview(call.args)}` : toolPreview(call.args)}${time ? ` (${time})` : ""}` }) : null
@@ -1868,7 +1870,7 @@ function agentTranscript(task, showThinking) {
     {
       commit(item) {
         if (item.kind === "tool") {
-          const entry = { kind: "toolEntry", call: item, subs: [], status: "running" };
+          const entry = { kind: "toolEntry", call: item, subs: [], status: "running", startedAt: task.inFlight.get(item.id)?.at };
           calls.set(item.id, entry);
           entries2.push(entry);
         } else if (item.kind === "result" && item.toolUseId && calls.has(item.toolUseId)) {
@@ -1890,9 +1892,8 @@ function agentTranscript(task, showThinking) {
     const last = grouped.at(-1);
     if (e.kind !== "toolEntry" || !collapsedAs(e.call)) grouped.push(e);
     else if (last?.kind === "toolGroup") last.calls.push(e);
-    else grouped.push({ kind: "toolGroup", calls: [e], since: 0 });
+    else grouped.push({ kind: "toolGroup", calls: [e] });
   }
-  for (const g of grouped) if (g.kind === "toolGroup") g.since = Math.max(0, ...g.calls.map((e) => e.status === "running" ? task.inFlight.get(e.call.id)?.at ?? 0 : 0));
   const running = (e) => e.kind === "toolEntry" && e.status === "running" || e.kind === "toolGroup" && e.calls.some((c) => c.status === "running");
   let cut = grouped.findIndex(running);
   if (cut < 0 && task.status === "running" && grouped.at(-1)?.kind === "toolGroup") cut = grouped.length - 1;
@@ -2523,6 +2524,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   }, []);
   useEffect(() => void stdout.write(`\x1B]0;\u2733 ${title.replace(/[\x00-\x1f\x7f-\x9f]/g, "").slice(0, 80)}\x07`), [title]);
   const pending = useRef2([]);
+  const openGroup = useRef2(null);
   const [, redraw] = useReducer((n2) => n2 + 1, 0);
   const [live, setLive] = useState4({ text: "", thinking: "" });
   const [busy, setBusy] = useState4(false);
@@ -2561,23 +2563,50 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const add = (...entries2) => setItems((list) => [...list, ...entries2]);
   const note = (text2, color) => add({ kind: "note", text: text2, color });
   const fail2 = (title2, error, hint) => add({ kind: "error", title: title2, message: error instanceof Error ? error.message : String(error), hint });
+  const settle = () => {
+    for (const g of [...pending.current])
+      if (g.kind === "toolGroup" && g !== openGroup.current && g.calls.every((c) => c.status !== "running")) {
+        pending.current.splice(pending.current.indexOf(g), 1);
+        add(g);
+      }
+  };
+  const closeGroup = () => {
+    openGroup.current = null;
+    settle();
+  };
   const finishTool = (id, update) => {
-    const index = pending.current.findIndex((e) => e.call.id === id);
-    if (index < 0) return false;
-    const [entry] = pending.current.splice(index, 1);
-    add({ ...entry, ...update });
+    const index = pending.current.findIndex((e) => e.kind === "toolEntry" && e.call.id === id);
+    if (index >= 0) {
+      const [entry] = pending.current.splice(index, 1);
+      add({ ...entry, ...update });
+    } else {
+      const grouped = pending.current.flatMap((e) => e.kind === "toolGroup" ? e.calls : []).find((e) => e.call.id === id);
+      if (!grouped) return false;
+      Object.assign(grouped, update);
+      settle();
+    }
     redraw();
     return true;
+  };
+  const stopPending = () => {
+    closeGroup();
+    const running = pending.current.flatMap((e) => e.kind === "toolGroup" ? e.calls.filter((c) => c.status === "running") : [e]);
+    for (const entry of running) finishTool(entry.call.id, { status: "stopped" });
   };
   const sink = useMemo3(
     () => ({
       commit(item) {
         if (item.kind === "tool") {
           if (item.parentId) {
-            const parent = pending.current.find((e) => e.call.id === item.parentId);
+            const parent = pending.current.find((e) => e.kind === "toolEntry" && e.call.id === item.parentId);
             if (parent) parent.subs.push(item);
           } else {
-            pending.current.push({ kind: "toolEntry", call: item, subs: [], status: "running" });
+            const entry = { kind: "toolEntry", call: item, subs: [], status: "running", startedAt: Date.now() };
+            if (!collapsedAs(item)) {
+              closeGroup();
+              pending.current.push(entry);
+            } else if (openGroup.current) openGroup.current.calls.push(entry);
+            else pending.current.push(openGroup.current = { kind: "toolGroup", calls: [entry] });
           }
           return redraw();
         }
@@ -2586,6 +2615,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           const stopped = item.isError && interruptRef.current;
           if (finishTool(item.toolUseId, stopped ? { status: "stopped" } : { result: item, status: item.isError ? "error" : "done" })) return;
         }
+        closeGroup();
         add(item);
       },
       live: setLive
@@ -2594,7 +2624,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   );
   const builder = useMemo3(() => new TranscriptBuilder(sink, showThinking ?? session.config.show_thinking), []);
   const showTurnEnd = (usage) => {
-    for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+    stopPending();
     if (interruptRef.current) note("  \u23BF  Interrupted \xB7 What should Claude do instead?", theme.error);
     interruptRef.current = false;
     setInterrupting(false);
@@ -2913,7 +2943,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
       interruptRef.current = false;
       setInterrupting(false);
       builder.endBlocks();
-      for (const entry of [...pending.current]) finishTool(entry.call.id, { status: "stopped" });
+      stopPending();
       note("Query cancelled.", "yellow");
       void withStatus("Reconnecting\u2026", () => session.restart()).catch((error) => fail2("Reconnect Failed", error));
     }
@@ -2961,7 +2991,9 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     agentView?.open.map(
       (entry, i) => entry.kind === "toolEntry" ? /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id) : /* @__PURE__ */ jsx6(ItemView, { item: entry, width }, i)
     ),
-    agentView ? null : pending.current.map((entry) => /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id)),
+    agentView ? null : pending.current.map(
+      (entry) => entry.kind === "toolGroup" ? /* @__PURE__ */ jsx6(ToolGroupView, { group: entry }, entry.calls[0].call.id) : /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id)
+    ),
     agentView ? null : live.thinking ? /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", marginTop: 1, children: [
       /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, italic: true, children: "\u273B Thinking\u2026" }),
       /* @__PURE__ */ jsx6(Box6, { paddingLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, italic: true, children: tail(live.thinking, width - 2, Math.min(6, liveRows)) }) })
