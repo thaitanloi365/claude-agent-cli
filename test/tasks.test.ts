@@ -94,6 +94,23 @@ describe("Tasks", () => {
     expect(tasks.earlier.map((t) => t.id)).toEqual(["a1"]);
   });
 
+  test("an agent whose only calls in flight are its own subagents is idle, as Claude Code counts it", () => {
+    const tasks = new Tasks();
+    const { feed } = recorded(tasks); // a1 ran Bash t3 and got its result
+    const a1 = tasks.get("a1")!;
+    const result = (id: string) => ({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: id, content: "" }] } });
+    feed({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: "t3", content: "" }] } });
+    expect(tasks.idle(a1)).toBe(false);
+    feed(call("t6", "Agent", { description: "Nested" }, "t2"));
+    expect(tasks.idle(a1)).toBe(true);
+    feed(call("t7", "Bash", { command: "ls" }, "t2"));
+    expect(tasks.idle(a1)).toBe(false); // busy with a tool of its own too
+    feed(result("t7"));
+    expect(tasks.idle(a1)).toBe(true);
+    feed(result("t6"));
+    expect(tasks.idle(a1)).toBe(false);
+  });
+
   test("a stopped agent says so; a lost connection empties the list", () => {
     const tasks = new Tasks();
     const { lines, feed } = recorded(tasks);

@@ -1597,7 +1597,7 @@ var Tasks = class {
   task(id) {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: /* @__PURE__ */ new Map() };
       this.all.set(id, t);
     }
     return t;
@@ -1632,16 +1632,22 @@ var Tasks = class {
     this.live.clear();
   }
   /** Feeds one SDK message; returns the transcript line for a background task that just ended, or null. */
+  /** Claude Code's idle subagent: still running, but every call it waits on is a subagent of its own. */
+  idle(t) {
+    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((name) => name === "Agent");
+  }
   handle(msg) {
     const m = msg;
+    const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : void 0;
     if (m.type === "assistant") {
-      const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : void 0;
       for (const b of m.message?.content ?? []) {
         if (b.type !== "tool_use") continue;
         this.calls.set(b.id, { name: b.name, input: b.input ?? {} });
         parent?.steps.push(`${b.name}(${toolPreview(b.input ?? {})})`);
+        parent?.inFlight.set(b.id, b.name);
       }
     } else if (m.type === "user") {
+      for (const b of Array.isArray(m.message?.content) ? m.message.content : []) if (b.type === "tool_result") parent?.inFlight.delete(b.tool_use_id);
       const r = m.tool_use_result;
       if (r?.backgroundTaskId) this.task(r.backgroundTaskId).outputFile = r.backgroundOutputPath ?? "";
       if (r?.agentId) Object.assign(this.task(r.agentId), { model: r.resolvedModel ?? "", outputFile: r.outputFile ?? "" });
@@ -2981,7 +2987,7 @@ function AgentRows({ agents, tasks, width }) {
       const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.summary || t.description;
       return /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `\u25EF ${t.subagentType || "agent"}  ${what}` }),
-        waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
+        waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: tasks.idle(t) ? "waiting" : `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
       ] }, t.id);
     })
   ] });

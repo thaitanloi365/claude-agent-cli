@@ -741,7 +741,8 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
 }
 
 /** Under the footer while subagents run in the background: the main thread, then each agent with its time and tokens,
- * or what it waits on once its turn has ended ("waiting on 1 shell · Wait a bit · since 1:24 AM"). */
+ * "waiting" while it only waits on subagents of its own, or what it waits on once its turn has ended
+ * ("waiting on 1 shell · Wait a bit · since 1:24 AM"). */
 function AgentRows({ agents, tasks, width }: { agents: Task[]; tasks: Tasks; width: number }) {
   useAnimation({ interval: 1000 });
   // shortcut: the time of day only, as Claude Code shows it for today; a wait from an earlier day shows no date.
@@ -757,7 +758,9 @@ function AgentRows({ agents, tasks, width }: { agents: Task[]; tasks: Tasks; wid
             <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${what}`}</Text>
             {waiting ? null : (
               <Box flexShrink={0} marginLeft={2}>
-                <Text color={theme.secondary}>{`${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}</Text>
+                <Text color={theme.secondary}>
+                  {tasks.idle(t) ? "waiting" : `${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}
+                </Text>
               </Box>
             )}
           </Box>

@@ -26,6 +26,7 @@ export type Task = {
   tokens: number;
   toolUses: number;
   steps: string[]; // a subagent's tool calls, "Bash(sleep 60)"
+  inFlight: Map<string, string>; // a subagent's tool calls still waiting for their result: id to tool name
 };
 
 const STATUS: Record<string, TaskStatus> = { completed: "completed", failed: "failed", killed: "stopped", stopped: "stopped" };
@@ -72,7 +73,7 @@ export class Tasks {
   private task(id: string): Task {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [], inFlight: new Map() };
       this.all.set(id, t);
     }
     return t;
@@ -114,16 +115,23 @@ export class Tasks {
   }
 
   /** Feeds one SDK message; returns the transcript line for a background task that just ended, or null. */
+  /** Claude Code's idle subagent: still running, but every call it waits on is a subagent of its own. */
+  idle(t: Task): boolean {
+    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((name) => name === "Agent");
+  }
+
   handle(msg: SDKMessage): string | null {
     const m = msg as any;
+    const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : undefined;
     if (m.type === "assistant") {
-      const parent = m.parent_tool_use_id ? [...this.all.values()].find((t) => t.toolUseId === m.parent_tool_use_id) : undefined;
       for (const b of m.message?.content ?? []) {
         if (b.type !== "tool_use") continue;
         this.calls.set(b.id, { name: b.name, input: b.input ?? {} });
         parent?.steps.push(`${b.name}(${toolPreview(b.input ?? {})})`);
+        parent?.inFlight.set(b.id, b.name);
       }
     } else if (m.type === "user") {
+      for (const b of Array.isArray(m.message?.content) ? m.message.content : []) if (b.type === "tool_result") parent?.inFlight.delete(b.tool_use_id);
       const r = m.tool_use_result;
       if (r?.backgroundTaskId) this.task(r.backgroundTaskId).outputFile = r.backgroundOutputPath ?? "";
       if (r?.agentId) Object.assign(this.task(r.agentId), { model: r.resolvedModel ?? "", outputFile: r.outputFile ?? "" });

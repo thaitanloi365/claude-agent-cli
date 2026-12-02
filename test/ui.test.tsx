@@ -215,6 +215,12 @@ describe("App", () => {
     sdk.instances[0]!.emit({ type: "system", subtype: "task_progress", task_id: "a1", description: "Running sleep 15", summary: "Polling task output for completion", usage: { total_tokens: 36100, tool_uses: 2, duration_ms: 30_000 } } as any);
     await tick(1100); // the rows redraw each second
     expect(plain()).toMatch(/◯ general-purpose  Polling task output for completion\s+\d+s · ↓ 36\.1k tokens/);
+    sdk.instances[0]!.emit({ type: "assistant", parent_tool_use_id: "t2", message: { content: [{ type: "tool_use", id: "t8", name: "Agent", input: { description: "Nested" } }] } } as any);
+    await tick(1100);
+    expect(plain()).toMatch(/◯ general-purpose  Polling task output for completion\s+waiting$/); // only its own subagent in flight
+    sdk.instances[0]!.emit({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: "t8", content: "done" }] } } as any);
+    await tick(1100);
+    expect(plain()).toMatch(/Polling task output for completion\s+\d+s · ↓ 36\.1k tokens/);
     await type(stdin, KEYS.down);
     expect(plain()).toContain("2 background tasks · enter to view tasks");
     await type(stdin, KEYS.enter);
