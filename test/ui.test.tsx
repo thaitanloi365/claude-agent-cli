@@ -204,6 +204,20 @@ describe("App", () => {
     session.close();
   });
 
+  test("a narrower terminal wipes the scrollback and prints the transcript again", async () => {
+    const { stdout, frames, session } = app(() => [{ type: "system", subtype: "init", session_id: "s1" } as any]);
+    await tick(30);
+    const clear = "\x1b[2J\x1b[3J\x1b[H";
+    expect(frames).not.toContain(clear);
+    Object.defineProperty(stdout, "columns", { value: 40 });
+    stdout.emit("resize");
+    stdout.emit("resize");
+    await tick(150);
+    expect(frames.filter((f) => f === clear)).toHaveLength(1);
+    expect(frames.slice(frames.indexOf(clear)).join("\n")).toContain("cagent · Claude Agent SDK");
+    session.close();
+  });
+
   test("Esc interrupts a running turn", async () => {
     const { stdin, sdk, session, lastFrame } = app(() => [{ type: "system", subtype: "init", session_id: "s1" } as any]);
     await tick(30);

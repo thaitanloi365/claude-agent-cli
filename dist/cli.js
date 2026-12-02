@@ -1270,7 +1270,7 @@ var TranscriptBuilder = class {
 
 // src/ui/App.tsx
 import chalk8 from "chalk";
-import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation2, useApp, useInput as useInput3, useWindowSize } from "ink";
+import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation2, useApp, useInput as useInput3, useStdout, useWindowSize } from "ink";
 import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState as useState3 } from "react";
 
 // src/repl.ts
@@ -2119,6 +2119,17 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const banner = { kind: "banner", model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode, cwd: session.cwd };
   const [items, setItems] = useState3(once ? [] : [banner]);
   const [staticKey, setStaticKey] = useState3(0);
+  const { stdout } = useStdout();
+  const reprint = () => {
+    stdout.write("\x1B[2J\x1B[3J\x1B[H");
+    setStaticKey((k) => k + 1);
+  };
+  const resized = useRef2(false);
+  useEffect(() => {
+    if (!resized.current) return void (resized.current = true);
+    const timer = setTimeout(reprint, 100);
+    return () => clearTimeout(timer);
+  }, [columns]);
   const pending = useRef2([]);
   const [, redraw] = useReducer((n2) => n2 + 1, 0);
   const [live, setLive] = useState3({ text: "", thinking: "" });
@@ -2367,9 +2378,8 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         add({ kind: "ansi", text: renderMcpTable(discoverAllMcpServers(session.cwd)) });
         return true;
       case "/clear":
-        process.stdout.write("\x1B[2J\x1B[3J\x1B[H");
         setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
-        setStaticKey((k) => k + 1);
+        reprint();
         return true;
       case "/model":
         if (!arg) {

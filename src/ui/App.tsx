@@ -2,7 +2,7 @@
 
 import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
-import { Box, Static, Text, useAnimation, useApp, useInput, useWindowSize } from "ink";
+import { Box, Static, Text, useAnimation, useApp, useInput, useStdout, useWindowSize } from "ink";
 import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { MissingApiKeyError, type AgentSession } from "../agent.ts";
 import { HISTORY_FILE, resolveModelName } from "../config.ts";
@@ -78,6 +78,19 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const banner: Extract<Item, { kind: "banner" }> = { kind: "banner", model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode, cwd: session.cwd };
   const [items, setItems] = useState<Entry[]>(once ? [] : [banner]);
   const [staticKey, setStaticKey] = useState(0);
+  const { stdout } = useStdout();
+  /** Wipe the screen and scrollback, then print the transcript again from the top. */
+  const reprint = () => {
+    stdout.write("\x1b[2J\x1b[3J\x1b[H");
+    setStaticKey((k) => k + 1);
+  };
+  // Scrollback keeps the old width's line breaks, and the terminal rewraps them into a mess (a desktop session opened on a phone).
+  const resized = useRef(false);
+  useEffect(() => {
+    if (!resized.current) return void (resized.current = true); // skip the first width
+    const timer = setTimeout(reprint, 100); // a window drag sends many resizes; reprint once they stop
+    return () => clearTimeout(timer);
+  }, [columns]);
   const pending = useRef<ToolEntry[]>([]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [live, setLive] = useState<Live>({ text: "", thinking: "" });
@@ -345,9 +358,8 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         add({ kind: "ansi", text: renderMcpTable(discoverAllMcpServers(session.cwd)) });
         return true;
       case "/clear":
-        process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
         setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
-        setStaticKey((k) => k + 1);
+        reprint();
         return true;
       case "/model":
         if (!arg) {
