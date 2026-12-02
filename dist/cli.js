@@ -1329,7 +1329,7 @@ var PERMISSION_CHOICES = [
 var MODE_LABELS = {
   default: [void 0, "ask before tools"],
   acceptEdits: ["#af87ff", "\u23F5\u23F5 accept edits on"],
-  plan: ["#5fafaf", "\u23F8 plan mode on"],
+  plan: ["#48968c", "\u23F8 plan mode on"],
   bypassPermissions: ["#ff6b80", "\u23F5\u23F5 bypass permissions on"]
 };
 var EXAMPLE_PROMPTS = [

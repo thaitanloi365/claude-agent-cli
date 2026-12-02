@@ -39,7 +39,7 @@ export const PERMISSION_CHOICES: [string, string][] = [
 export const MODE_LABELS: Record<string, [string | undefined, string]> = {
   default: [undefined, "ask before tools"],
   acceptEdits: ["#af87ff", "⏵⏵ accept edits on"],
-  plan: ["#5fafaf", "⏸ plan mode on"],
+  plan: ["#48968c", "⏸ plan mode on"],
   bypassPermissions: ["#ff6b80", "⏵⏵ bypass permissions on"],
 };
 
