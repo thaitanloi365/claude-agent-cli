@@ -317,9 +317,9 @@ describe("App", () => {
     const drawn = () => stripVTControlCharacters(frames.slice(frames.lastIndexOf(clear)).join("\n"));
     expect(drawn()).toContain("> Run sleep 15, then reply done.");
     expect(drawn()).toContain("⏺ Starting the sleep.");
-    expect(drawn()).toMatch(/Bash\(sleep 15\)\n  ⎿  slept/);
     expect(drawn()).not.toContain("> go"); // main's transcript is off the screen
-    expect(plain()).toContain("Bash(echo still going)"); // still running: drawn live, not in scrollback yet
+    // Its two commands are one line, as Claude Code collapses them; still running: drawn live, not in scrollback yet.
+    expect(plain()).toMatch(/⏺ Running 2 shell commands…\n  ⎿  \$ echo still going\n/);
     expect(plain()).toContain('Viewing "Wait a bit" · ← to return to main');
     expect(plain()).toMatch(/\n[·✢✳✶✻✽] \S+… \(\d+s\)\n/); // the agent's own spinner, no esc hint: esc leaves the view
     expect(plain()).toMatch(/◯ main\n  ⏺ general-purpose  Wait a bit/);

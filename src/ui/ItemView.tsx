@@ -2,12 +2,12 @@
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
-import { Box, Text } from "ink";
+import { Box, Text, useAnimation } from "ink";
 import React from "react";
 import { editDiff, lineOf, markdown, panel, resultPreview, shownPath, toolPreview } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
 import { TranscriptBuilder, type Item } from "../stream.ts";
-import type { Task } from "../tasks.ts";
+import { duration, type Task } from "../tasks.ts";
 import { BILLING_URL } from "../usage.ts";
 import { theme } from "./theme.ts";
 
@@ -17,7 +17,80 @@ type ResultItem = Extract<Item, { kind: "result" }>;
 /** A finished tool call: the call with its result (and any subagent work) under it. */
 export type ToolEntry = { kind: "toolEntry"; call: ToolItem; result?: ResultItem; subs: ToolItem[]; status: "running" | "done" | "error" | "stopped" };
 
-export type Entry = Item | ToolEntry;
+/** Claude Code's collapsed calls: the reads, searches, listings and shell commands between two things Claude said, as one line.
+ * `since`: when the latest call still running began, 0 when none runs. */
+export type ToolGroup = { kind: "toolGroup"; calls: ToolEntry[]; since: number };
+
+export type Entry = Item | ToolEntry | ToolGroup;
+
+// Claude Code's sets: a Bash command made only of these reads, searches or lists; any other command is a shell command.
+const SEARCH = new Set(["find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"]);
+const READ = new Set(["cat", "head", "tail", "less", "more", "wc", "stat", "file", "strings", "jq", "awk", "cut", "sort", "uniq", "tr"]);
+const LIST = new Set(["ls", "tree", "du"]);
+const NOOP = new Set(["echo", "printf", "true", "false", ":"]);
+
+/** How Claude Code counts a call in a collapsed group, or null when the call keeps its own ⏺ line. */
+export function collapsedAs(call: ToolItem): "search" | "read" | "list" | "shell" | null {
+  if (call.name === "Read") return "read";
+  if (call.name === "Grep" || call.name === "Glob") return "search";
+  if (call.name !== "Bash") return null;
+  const command = String(call.args.command ?? "");
+  // A redirect into a file, or a find that runs or deletes things, changes something: only /dev/null keeps it a read.
+  if (/>(?!>?\s*\/dev\/null)/.test(command.replace(/\d*>&\d/g, "")) || /\bfind\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b/.test(command)) return "shell";
+  const words = command
+    .split(/\|\||&&|[|;\n]/)
+    .map((part) => part.trim().split(/\s+/)[0] ?? "")
+    .filter((word) => word && !NOOP.has(word));
+  if (!words.length || words.some((w) => !SEARCH.has(w) && !READ.has(w) && !LIST.has(w))) return "shell";
+  return words.some((w) => SEARCH.has(w)) ? "search" : words.some((w) => READ.has(w)) ? "read" : "list";
+}
+
+/** "Read 2 files, ran 1 shell command", or "Reading 2 files, running 1 shell command" while a call runs: Claude Code's words. */
+export function groupSummary(calls: ToolEntry[], running: boolean): string {
+  const count = { search: 0, read: 0, list: 0, shell: 0 };
+  const files = new Set<string>(); // a file read twice counts once
+  for (const { call } of calls) {
+    if (call.name === "Read") files.add(String(call.args.file_path ?? ""));
+    else count[collapsedAs(call) ?? "shell"]++;
+  }
+  count.read += files.size;
+  const parts = [
+    [count.search, running ? "searching for" : "searched for", "pattern", "patterns"],
+    [count.read, running ? "reading" : "read", "file", "files"],
+    [count.list, running ? "listing" : "listed", "directory", "directories"],
+    [count.shell, running ? "running" : "ran", "shell command", "shell commands"],
+  ] as const;
+  const text = parts
+    .filter(([n]) => n)
+    .map(([n, verb, one, many]) => `${verb} ${n} ${n === 1 ? one : many}`)
+    .join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A collapsed group, dim once its calls are done; while one runs, a blinking ⏺, how long it has run, and the call under it. */
+export function ToolGroupView({ group }: { group: ToolGroup }) {
+  const call = group.calls.findLast((e) => e.status === "running")?.call;
+  const { frame } = useAnimation({ interval: 500, isActive: Boolean(call) });
+  const failed = group.calls.filter((e) => e.status === "error").length;
+  const elapsed = group.since ? Date.now() - group.since : 0;
+  const time = elapsed >= 2000 ? duration(elapsed) : ""; // Claude Code shows no time for its first two seconds
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box>
+        <Box width={2} flexShrink={0}>
+          {call ? <Text color={frame % 2 ? theme.secondary : undefined}>⏺</Text> : null}
+        </Box>
+        <Text dimColor={!call} wrap="truncate-end">
+          {groupSummary(group.calls, Boolean(call))}
+          {!call && failed ? <Text color={theme.error}>{` · ${failed} failed`}</Text> : null}
+          {call ? <Text dimColor>{time ? ` · ${time}` : ""}</Text> : null}
+          {call ? "…" : ""}
+        </Text>
+      </Box>
+      {call ? <Hanging dim>{`${call.name === "Bash" ? `$ ${toolPreview(call.args)}` : toolPreview(call.args)}${time ? ` (${time})` : ""}`}</Hanging> : null}
+    </Box>
+  );
+}
 
 /** "⏺ Name(args)" with the dot in the status colour. */
 export function ToolLine({ call, dot }: { call: ToolItem; dot: React.ReactNode }) {
@@ -147,8 +220,19 @@ export function agentTranscript(task: Task, showThinking: boolean): { done: Entr
   for (const m of task.messages) builder.handle({ ...m, parent_tool_use_id: null } as SDKMessage); // read as a main thread of its own
   builder.endBlocks();
   if (task.status !== "running") for (const e of calls.values()) if (e.status === "running") e.status = "stopped";
-  const cut = entries.findIndex((e) => e.kind === "toolEntry" && e.status === "running");
-  return cut < 0 ? { done: entries, open: [] } : { done: entries.slice(0, cut), open: entries.slice(cut) };
+  const grouped: Entry[] = [];
+  for (const e of entries) {
+    const last = grouped.at(-1);
+    if (e.kind !== "toolEntry" || !collapsedAs(e.call)) grouped.push(e);
+    else if (last?.kind === "toolGroup") last.calls.push(e);
+    else grouped.push({ kind: "toolGroup", calls: [e], since: 0 });
+  }
+  for (const g of grouped) if (g.kind === "toolGroup") g.since = Math.max(0, ...g.calls.map((e) => (e.status === "running" ? (task.inFlight.get(e.call.id)?.at ?? 0) : 0)));
+  const running = (e: Entry) => (e.kind === "toolEntry" && e.status === "running") || (e.kind === "toolGroup" && e.calls.some((c) => c.status === "running"));
+  let cut = grouped.findIndex(running);
+  // The last group can still take the agent's next read or command: it stays live (scrollback can't change) until the agent says something or ends.
+  if (cut < 0 && task.status === "running" && grouped.at(-1)?.kind === "toolGroup") cut = grouped.length - 1;
+  return cut < 0 ? { done: grouped, open: [] } : { done: grouped.slice(0, cut), open: grouped.slice(cut) };
 }
 
 export function ItemView({ item, width }: { item: Entry; width: number }) {
@@ -188,6 +272,8 @@ export function ItemView({ item, width }: { item: Entry; width: number }) {
       );
     case "toolEntry":
       return <ToolEntryView entry={item} />;
+    case "toolGroup":
+      return <ToolGroupView group={item} />;
     case "tool":
       return (
         <Box marginTop={1}>

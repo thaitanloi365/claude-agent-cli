@@ -26,7 +26,7 @@ export type Task = {
   tokens: number;
   toolUses: number;
   steps: string[]; // a subagent's tool calls, "Bash(sleep 60)"
-  inFlight: Map<string, string>; // a subagent's tool calls still waiting for their result: id to tool name
+  inFlight: Map<string, { name: string; at: number }>; // a subagent's tool calls still waiting for their result, by id, with when each began
   // shortcut: kept for the whole session so f can show any agent; cap it if long sessions run many large agents.
   messages: SDKMessage[]; // a subagent's own conversation, as the SDK sent it
 };
@@ -119,7 +119,7 @@ export class Tasks {
   /** Feeds one SDK message; returns the transcript line for a background task that just ended, or null. */
   /** Claude Code's idle subagent: still running, but every call it waits on is a subagent of its own. */
   idle(t: Task): boolean {
-    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((name) => name === "Agent");
+    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((c) => c.name === "Agent");
   }
 
   handle(msg: SDKMessage): string | null {
@@ -131,7 +131,7 @@ export class Tasks {
         if (b.type !== "tool_use") continue;
         this.calls.set(b.id, { name: b.name, input: b.input ?? {} });
         parent?.steps.push(`${b.name}(${toolPreview(b.input ?? {})})`);
-        parent?.inFlight.set(b.id, b.name);
+        parent?.inFlight.set(b.id, { name: b.name, at: Date.now() });
       }
     } else if (m.type === "user") {
       for (const b of Array.isArray(m.message?.content) ? m.message.content : []) if (b.type === "tool_result") parent?.inFlight.delete(b.tool_use_id);

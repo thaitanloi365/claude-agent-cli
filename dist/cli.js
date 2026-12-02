@@ -1297,7 +1297,7 @@ var TranscriptBuilder = class {
 
 // src/ui/App.tsx
 import chalk8 from "chalk";
-import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation3, useApp, useInput as useInput4, useStdout, useWindowSize } from "ink";
+import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation4, useApp, useInput as useInput4, useStdout, useWindowSize } from "ink";
 import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState as useState4 } from "react";
 
 // src/repl.ts
@@ -1635,7 +1635,7 @@ var Tasks = class {
   /** Feeds one SDK message; returns the transcript line for a background task that just ended, or null. */
   /** Claude Code's idle subagent: still running, but every call it waits on is a subagent of its own. */
   idle(t) {
-    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((name) => name === "Agent");
+    return t.status === "running" && t.inFlight.size > 0 && [...t.inFlight.values()].every((c) => c.name === "Agent");
   }
   handle(msg) {
     const m = msg;
@@ -1646,7 +1646,7 @@ var Tasks = class {
         if (b.type !== "tool_use") continue;
         this.calls.set(b.id, { name: b.name, input: b.input ?? {} });
         parent?.steps.push(`${b.name}(${toolPreview(b.input ?? {})})`);
-        parent?.inFlight.set(b.id, b.name);
+        parent?.inFlight.set(b.id, { name: b.name, at: Date.now() });
       }
     } else if (m.type === "user") {
       for (const b of Array.isArray(m.message?.content) ? m.message.content : []) if (b.type === "tool_result") parent?.inFlight.delete(b.tool_use_id);
@@ -1712,12 +1712,12 @@ var Tasks = class {
 };
 
 // src/ui/Dialogs.tsx
-import { Box as Box3, Text as Text3, useAnimation, useInput as useInput2 } from "ink";
+import { Box as Box3, Text as Text3, useAnimation as useAnimation2, useInput as useInput2 } from "ink";
 import { useState as useState2 } from "react";
 
 // src/ui/ItemView.tsx
 import chalk7 from "chalk";
-import { Box, Text } from "ink";
+import { Box, Text, useAnimation } from "ink";
 
 // src/ui/theme.ts
 var theme = {
@@ -1739,6 +1739,56 @@ var theme = {
 
 // src/ui/ItemView.tsx
 import { jsx, jsxs } from "react/jsx-runtime";
+var SEARCH = /* @__PURE__ */ new Set(["find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"]);
+var READ = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "wc", "stat", "file", "strings", "jq", "awk", "cut", "sort", "uniq", "tr"]);
+var LIST = /* @__PURE__ */ new Set(["ls", "tree", "du"]);
+var NOOP = /* @__PURE__ */ new Set(["echo", "printf", "true", "false", ":"]);
+function collapsedAs(call) {
+  if (call.name === "Read") return "read";
+  if (call.name === "Grep" || call.name === "Glob") return "search";
+  if (call.name !== "Bash") return null;
+  const command = String(call.args.command ?? "");
+  if (/>(?!>?\s*\/dev\/null)/.test(command.replace(/\d*>&\d/g, "")) || /\bfind\b.*\s-(exec|execdir|ok|okdir|delete|fprint\w*|fls)\b/.test(command)) return "shell";
+  const words = command.split(/\|\||&&|[|;\n]/).map((part) => part.trim().split(/\s+/)[0] ?? "").filter((word) => word && !NOOP.has(word));
+  if (!words.length || words.some((w) => !SEARCH.has(w) && !READ.has(w) && !LIST.has(w))) return "shell";
+  return words.some((w) => SEARCH.has(w)) ? "search" : words.some((w) => READ.has(w)) ? "read" : "list";
+}
+function groupSummary(calls, running) {
+  const count = { search: 0, read: 0, list: 0, shell: 0 };
+  const files = /* @__PURE__ */ new Set();
+  for (const { call } of calls) {
+    if (call.name === "Read") files.add(String(call.args.file_path ?? ""));
+    else count[collapsedAs(call) ?? "shell"]++;
+  }
+  count.read += files.size;
+  const parts = [
+    [count.search, running ? "searching for" : "searched for", "pattern", "patterns"],
+    [count.read, running ? "reading" : "read", "file", "files"],
+    [count.list, running ? "listing" : "listed", "directory", "directories"],
+    [count.shell, running ? "running" : "ran", "shell command", "shell commands"]
+  ];
+  const text2 = parts.filter(([n2]) => n2).map(([n2, verb, one, many]) => `${verb} ${n2} ${n2 === 1 ? one : many}`).join(", ");
+  return text2.charAt(0).toUpperCase() + text2.slice(1);
+}
+function ToolGroupView({ group }) {
+  const call = group.calls.findLast((e) => e.status === "running")?.call;
+  const { frame } = useAnimation({ interval: 500, isActive: Boolean(call) });
+  const failed = group.calls.filter((e) => e.status === "error").length;
+  const elapsed = group.since ? Date.now() - group.since : 0;
+  const time = elapsed >= 2e3 ? duration(elapsed) : "";
+  return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", marginTop: 1, children: [
+    /* @__PURE__ */ jsxs(Box, { children: [
+      /* @__PURE__ */ jsx(Box, { width: 2, flexShrink: 0, children: call ? /* @__PURE__ */ jsx(Text, { color: frame % 2 ? theme.secondary : void 0, children: "\u23FA" }) : null }),
+      /* @__PURE__ */ jsxs(Text, { dimColor: !call, wrap: "truncate-end", children: [
+        groupSummary(group.calls, Boolean(call)),
+        !call && failed ? /* @__PURE__ */ jsx(Text, { color: theme.error, children: ` \xB7 ${failed} failed` }) : null,
+        call ? /* @__PURE__ */ jsx(Text, { dimColor: true, children: time ? ` \xB7 ${time}` : "" }) : null,
+        call ? "\u2026" : ""
+      ] })
+    ] }),
+    call ? /* @__PURE__ */ jsx(Hanging, { dim: true, children: `${call.name === "Bash" ? `$ ${toolPreview(call.args)}` : toolPreview(call.args)}${time ? ` (${time})` : ""}` }) : null
+  ] });
+}
 function ToolLine({ call, dot }) {
   return /* @__PURE__ */ jsxs(Box, { children: [
     /* @__PURE__ */ jsx(Box, { width: 2, flexShrink: 0, children: dot }),
@@ -1835,8 +1885,18 @@ function agentTranscript(task, showThinking) {
   if (task.status !== "running") {
     for (const e of calls.values()) if (e.status === "running") e.status = "stopped";
   }
-  const cut = entries2.findIndex((e) => e.kind === "toolEntry" && e.status === "running");
-  return cut < 0 ? { done: entries2, open: [] } : { done: entries2.slice(0, cut), open: entries2.slice(cut) };
+  const grouped = [];
+  for (const e of entries2) {
+    const last = grouped.at(-1);
+    if (e.kind !== "toolEntry" || !collapsedAs(e.call)) grouped.push(e);
+    else if (last?.kind === "toolGroup") last.calls.push(e);
+    else grouped.push({ kind: "toolGroup", calls: [e], since: 0 });
+  }
+  for (const g of grouped) if (g.kind === "toolGroup") g.since = Math.max(0, ...g.calls.map((e) => e.status === "running" ? task.inFlight.get(e.call.id)?.at ?? 0 : 0));
+  const running = (e) => e.kind === "toolEntry" && e.status === "running" || e.kind === "toolGroup" && e.calls.some((c) => c.status === "running");
+  let cut = grouped.findIndex(running);
+  if (cut < 0 && task.status === "running" && grouped.at(-1)?.kind === "toolGroup") cut = grouped.length - 1;
+  return cut < 0 ? { done: grouped, open: [] } : { done: grouped.slice(0, cut), open: grouped.slice(cut) };
 }
 function ItemView({ item, width }) {
   switch (item.kind) {
@@ -1859,6 +1919,8 @@ function ItemView({ item, width }) {
       ] });
     case "toolEntry":
       return /* @__PURE__ */ jsx(ToolEntryView, { entry: item });
+    case "toolGroup":
+      return /* @__PURE__ */ jsx(ToolGroupView, { group: item });
     case "tool":
       return /* @__PURE__ */ jsx(Box, { marginTop: 1, children: /* @__PURE__ */ jsx(ToolLine, { call: item, dot: /* @__PURE__ */ jsx(Text, { color: theme.success, children: "\u23FA" }) }) });
     case "result":
@@ -1989,7 +2051,7 @@ var isAgent = (t) => t.type === "local_agent";
 var runtime = (t) => duration((t.endedAt || Date.now()) - t.startedAt);
 var taskName = (t) => isAgent(t) ? t.description : t.command || t.description;
 function TasksDialog({ tasks, onStop, onForeground, onClose }) {
-  useAnimation({ interval: 1e3 });
+  useAnimation2({ interval: 1e3 });
   const shells = tasks.background.filter((t) => !isAgent(t));
   const agents = tasks.background.filter(isAgent);
   const rows = [...shells, ...agents];
@@ -2376,7 +2438,7 @@ function Menu({ items, index, rows }) {
 }
 
 // src/ui/Spinner.tsx
-import { Box as Box5, Text as Text5, useAnimation as useAnimation2 } from "ink";
+import { Box as Box5, Text as Text5, useAnimation as useAnimation3 } from "ink";
 import { useMemo as useMemo2 } from "react";
 import { jsx as jsx5, jsxs as jsxs5 } from "react/jsx-runtime";
 var GLYPHS = ["\xB7", "\u2722", "\u2733", "\u2736", "\u273B", "\u273D"];
@@ -2400,7 +2462,7 @@ var VERBS = [
   "Whittling"
 ];
 function Spinner({ startedAt, tokens, hint }) {
-  const { frame } = useAnimation2({ interval: 120 });
+  const { frame } = useAnimation3({ interval: 120 });
   const verb = useMemo2(() => VERBS[Math.floor(Math.random() * VERBS.length)], [startedAt]);
   const seconds = Math.floor((Date.now() - startedAt) / 1e3);
   const band = frame % (verb.length + 6);
@@ -2990,7 +3052,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   ] });
 }
 function RunningTool({ entry }) {
-  const { frame } = useAnimation3({ interval: 500 });
+  const { frame } = useAnimation4({ interval: 500 });
   return /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", marginTop: 1, children: [
     /* @__PURE__ */ jsx6(ToolLine, { call: entry.call, dot: /* @__PURE__ */ jsx6(Text6, { color: frame % 2 ? theme.secondary : void 0, children: "\u23FA" }) }),
     entry.subs.slice(-3).map((sub) => /* @__PURE__ */ jsx6(Box6, { paddingLeft: 5, children: /* @__PURE__ */ jsx6(ToolLine, { call: sub, dot: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: "\u23BF" }) }) }, sub.id)),
@@ -2998,7 +3060,7 @@ function RunningTool({ entry }) {
   ] });
 }
 function StatusLine({ text: text2 }) {
-  const { frame } = useAnimation3({ interval: 120 });
+  const { frame } = useAnimation4({ interval: 120 });
   return /* @__PURE__ */ jsxs6(Box6, { marginTop: 1, children: [
     /* @__PURE__ */ jsxs6(Text6, { color: theme.claude, children: [
       ["\xB7", "\u2722", "\u2733", "\u2736", "\u273B", "\u273D"][frame % 6],
@@ -3037,7 +3099,7 @@ function Footer(p) {
   ] });
 }
 function AgentRows({ agents, tasks, viewing, width }) {
-  useAnimation3({ interval: 1e3 });
+  useAnimation4({ interval: 1e3 });
   const clock = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
     /* @__PURE__ */ jsx6(Text6, { bold: !viewing, color: viewing ? theme.secondary : void 0, children: `${viewing ? "\u25EF" : "\u23FA"} main` }),

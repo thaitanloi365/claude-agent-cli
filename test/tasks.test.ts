@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resultPreview } from "../src/render.ts";
 import { duration, tailFile, taskLabel, Tasks } from "../src/tasks.ts";
-import { agentTranscript } from "../src/ui/ItemView.tsx";
+import { agentTranscript, collapsedAs, groupSummary, type ToolEntry } from "../src/ui/ItemView.tsx";
 
 const sys = (subtype: string, fields: Record<string, unknown>) => ({ type: "system", subtype, ...fields }) as any;
 const call = (id: string, name: string, input: Record<string, unknown>, parent: string | null = null) =>
@@ -112,20 +112,37 @@ describe("Tasks", () => {
     expect(tasks.idle(a1)).toBe(false);
   });
 
-  test("an agent's own conversation becomes its transcript; a call still running stays live until the agent ends", () => {
+  test("an agent's own conversation becomes its transcript; its last group of calls stays live until the agent says something or ends", () => {
     const tasks = new Tasks();
     const { feed } = recorded(tasks); // a1 called Bash t3
+    const a1 = tasks.get("a1")!;
+    const steps = (entries: any[]) => entries.map((e) => (e.kind === "toolGroup" ? e.calls.map((c: ToolEntry) => `${c.call.args.command} ${c.status}`) : e.kind));
+    expect(steps(agentTranscript(a1, true).open)).toEqual([["sleep 15 running"]]);
+    expect(agentTranscript(a1, true).open[0]).toMatchObject({ since: a1.inFlight.get("t3")!.at });
     feed({ type: "user", parent_tool_use_id: "t2", message: { content: [{ type: "tool_result", tool_use_id: "t3", content: "" }] } });
+    expect(steps(agentTranscript(a1, true).open)).toEqual([["sleep 15 done"]]); // the agent's next command may join it
     feed({ type: "assistant", parent_tool_use_id: "t2", message: { content: [{ type: "text", text: "Now the second one." }] } });
     feed(call("t9", "Bash", { command: "sleep 99" }, "t2"));
-    const a1 = tasks.get("a1")!;
     let view = agentTranscript(a1, true);
-    expect(view.done.map((e) => e.kind)).toEqual(["user", "toolEntry", "assistant"]);
-    expect(view.open.map((e) => e.kind === "toolEntry" && [e.call.name, e.status])).toEqual([["Bash", "running"]]);
+    expect(steps(view.done)).toEqual(["user", ["sleep 15 done"], "assistant"]);
+    expect(steps(view.open)).toEqual([["sleep 99 running"]]);
     feed(sys("task_notification", { task_id: "a1", status: "stopped", summary: "", usage: { total_tokens: 1, tool_uses: 2, duration_ms: 1000 } }));
     view = agentTranscript(a1, true);
     expect(view.open).toEqual([]);
-    expect(view.done.at(-1)).toMatchObject({ kind: "toolEntry", status: "stopped" });
+    expect(steps(view.done).at(-1)).toEqual(["sleep 99 stopped"]);
+  });
+
+  test("reads, searches, listings and shell commands are counted in Claude Code's words", () => {
+    const tool = (name: string, args: Record<string, unknown>) => ({ kind: "tool", id: JSON.stringify(args), name, args, parentId: null }) as const;
+    const bash = (command: string) => tool("Bash", { command });
+    const commands = ["ls -la src", "cat a | head -5", "grep -rn x . 2>/dev/null", "find . -name '*.ts'", "echo hi && wc -l a", "sleep 20", "cat a > b", "find . -delete", "cd src && ls", "npm test"];
+    expect(commands.map((c) => collapsedAs(bash(c)))).toEqual(["list", "read", "search", "search", "read", "shell", "shell", "shell", "shell", "shell"]);
+    expect([collapsedAs(tool("Edit", {})), collapsedAs(tool("Agent", {})), collapsedAs(tool("Glob", {}))]).toEqual([null, null, "search"]);
+    const entry = (call: ReturnType<typeof tool>): ToolEntry => ({ kind: "toolEntry", call, subs: [], status: "done" });
+    const read = (path: string) => entry(tool("Read", { file_path: path }));
+    expect(groupSummary([read("a"), read("a"), read("b"), entry(bash("sleep 1"))], false)).toBe("Read 2 files, ran 1 shell command"); // a file read twice counts once
+    expect(groupSummary([entry(bash("ls")), entry(bash("sleep 20")), entry(bash("sleep 20"))], true)).toBe("Listing 1 directory, running 2 shell commands");
+    expect(groupSummary([entry(tool("Grep", { pattern: "x" })), entry(bash("ls a")), entry(bash("ls b"))], false)).toBe("Searched for 1 pattern, listed 2 directories");
   });
 
   test("a stopped agent says so; a lost connection empties the list", () => {
