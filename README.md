@@ -121,6 +121,7 @@ cagent
 - `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows under the prompt.
 - Replies stream as live markdown with highlighted code. A spinner shows while Claude thinks or a tool runs.
 - Tool calls show as `⏺ Tool(args)` with a short `⎿` result preview, and edits show a diff with the file's line numbers. The dot blinks while the tool runs, then turns green, or red on an error. A subagent's steps show under its task while it works.
+- Background shells and subagents show as in Claude Code: the footer counts them (`3 background tasks · ↓ to manage`) and lists running agents with their time and tokens; `↓` then `Enter` opens the list, where `Enter` shows a shell's output or an agent's steps and `x` stops one.
 - Permission requests use Claude Code's dialog: an arrow-key (or number) menu.
 - `Esc` or `Ctrl+C` stops the current turn without leaving the REPL; press it again if Claude doesn't stop. `Ctrl+C` twice on an empty prompt, `Ctrl+D` or `/exit` quits.
 - `Esc Esc` on an empty prompt (or `/rewind`) goes back to before an earlier prompt: restore the code, the conversation, or both. Restoring the conversation puts that prompt back in the input to edit. Only edits made with Claude's file tools are undone; changes made through Bash stay.
@@ -213,6 +214,8 @@ This shows cagent's spend this month and all time, token totals, and a link to t
 | `reviewer` | `Read`, `Grep`, `Glob` | Reviews code for bugs, edge cases, OWASP issues and anti-patterns |
 | `tester` | `Read`, `Write`, `Edit`, `Bash`, `Grep`, `Glob` | Writes unit and integration tests and runs them |
 | `debugger` | `Read`, `Edit`, `Bash`, `Grep`, `Glob` | Reads stack traces, tests hypotheses, makes minimal fixes |
+
+A persona with `Bash` also gets `Agent` and `TaskStop`, so it can start subagents and stop background tasks; the read-only ones stay read-only.
 
 ```bash
 cagent agents list
@@ -325,6 +328,7 @@ src/
 ├── mcp.ts          # MCP server discovery
 ├── tools.ts        # In-process SDK MCP tools (spend, git status)
 ├── usage.ts        # Spend tracking and usage ledger
+├── tasks.ts        # Background shells and subagents, from the SDK's task events
 ├── sessions.ts     # Session history, /resume and /rewind
 ├── config.ts       # Config, model aliases and API key handling
 └── ui/             # Ink components: App, PromptInput, dialogs, spinner, transcript items

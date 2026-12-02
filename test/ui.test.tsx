@@ -191,6 +191,44 @@ describe("App", () => {
     session.close();
   });
 
+  test("background shells and agents show as in Claude Code: the footer count, ↓ Enter for the list, x to stop", async () => {
+    const shell = { task_id: "b1", task_type: "local_bash", description: "Sleep a while" };
+    const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };
+    const { stdin, lastFrame, frames, sdk, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      { type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 40", run_in_background: true } }] } } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [shell] } as any,
+      { type: "system", subtype: "task_started", ...shell, tool_use_id: "t1", is_backgrounded: true } as any,
+      { type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "Command running in background with ID: b1. Output is being written to: /tmp/none" }] } } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [shell, agent] } as any,
+      { type: "system", subtype: "task_started", ...agent, tool_use_id: "t2", is_backgrounded: true, prompt: "Run sleep 15" } as any,
+      result(),
+    ]);
+    await tick(30);
+    await type(stdin, "go", KEYS.enter);
+    await tick(50);
+    const plain = () => stripVTControlCharacters(lastFrame()!);
+    expect(frames.map(stripVTControlCharacters).join("\n")).toContain("⎿  Running in the background (↓ to manage)");
+    expect(plain()).toContain("✻ Waiting for 1 background agent to finish");
+    expect(plain()).toContain("ask before tools · 2 background tasks · ↓ to manage");
+    expect(plain()).toMatch(/⏺ main\n\s+◯ general-purpose  Wait a bit\s+\d+s/);
+    await type(stdin, KEYS.down);
+    expect(plain()).toContain("2 background tasks · enter to view tasks");
+    await type(stdin, KEYS.enter);
+    await tick(20);
+    expect(plain()).toMatch(/  Background\n  2 background tasks\n    Shells\n  ❯ ⏺ sleep 40 +running\n    Background agents\n    ⏺ Wait a bit +running\n      Earlier in this session \(0\)/);
+    await type(stdin, KEYS.down, "x");
+    expect(sdk.instances[0]!.stopTask).toHaveBeenCalledWith("a1");
+    await type(stdin, KEYS.enter);
+    expect(plain()).toContain("Wait a bit\n  general-purpose · ");
+    expect(plain()).toContain("Run sleep 15");
+    await type(stdin, KEYS.esc);
+    await tick(20);
+    expect(plain()).not.toContain("Earlier in this session");
+    expect(plain()).toContain("↓ to manage");
+    session.close();
+  });
+
   test("a permission question takes the prompt's place and the answer goes back to Claude", async () => {
     let decision: any;
     const { stdin, lastFrame, sdk, session } = app((_, fake) => {

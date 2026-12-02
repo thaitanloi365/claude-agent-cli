@@ -1,9 +1,11 @@
-/** Dialogs that take the prompt's place: the permission question and pickers (/rewind, /resume). */
+/** Dialogs that take the prompt's place: the permission question, pickers (/rewind, /resume) and background tasks. */
 
-import { Box, Text } from "ink";
-import React from "react";
+import { Box, Text, useAnimation, useInput } from "ink";
+import React, { useState } from "react";
 import type { PermissionChoice, PermissionRequest } from "../permissions.ts";
-import { editDiff, lineOf } from "../render.ts";
+import { editDiff, lineOf, shortCount } from "../render.ts";
+import { duration, tailFile, type Task, type Tasks } from "../tasks.ts";
+import { plural } from "./ItemView.tsx";
 import { Select, type Option } from "./Select.tsx";
 import { theme } from "./theme.ts";
 
@@ -109,6 +111,122 @@ export function PickerDialog<T>({
         <Select options={options} initial={initial} onPick={onPick} onCancel={() => onPick(null)} />
       </Box>
       <Text color={theme.secondary}>enter to pick · esc to cancel</Text>
+    </Box>
+  );
+}
+
+const isAgent = (t: Task) => t.type === "local_agent";
+const runtime = (t: Task) => duration((t.endedAt || Date.now()) - t.startedAt);
+const taskName = (t: Task) => (isAgent(t) ? t.description : t.command || t.description);
+
+/** Claude Code's Background dialog (↓ then Enter): shells and subagents running in the background; Enter shows one. */
+export function TasksDialog({ tasks, onStop, onClose }: { tasks: Tasks; onStop: (id: string) => void; onClose: () => void }) {
+  useAnimation({ interval: 1000 }); // runtimes and output stay current
+  const shells = tasks.background.filter((t) => !isAgent(t));
+  const agents = tasks.background.filter(isAgent);
+  const rows = [...shells, ...agents];
+  const [index, setIndex] = useState(0);
+  const [open, setOpen] = useState<string | null>(null);
+  const at = Math.min(index, Math.max(0, rows.length - 1));
+  const shown = open ? tasks.get(open) : undefined;
+
+  useInput((input, key) => {
+    if (key.escape) return onClose();
+    if (shown) {
+      if (key.leftArrow) setOpen(null);
+      else if (input === "x" && shown.status === "running") onStop(shown.id);
+      else if (key.return || input === " ") onClose();
+      return;
+    }
+    const row = rows[at];
+    if (key.upArrow) setIndex(Math.max(0, at - 1));
+    else if (key.downArrow) setIndex(Math.min(rows.length - 1, at + 1));
+    else if (row && input === "x") onStop(row.id);
+    else if (row && key.return) setOpen(row.id);
+  });
+
+  const hint = (text: string) => (
+    <Text italic color={theme.secondary}>
+      {text}
+    </Text>
+  );
+  if (shown) {
+    const stop = shown.status === "running" ? " · x to stop" : "";
+    const parent = shown.parentTaskId ? tasks.get(shown.parentTaskId) : undefined;
+    return (
+      <Box flexDirection="column" paddingX={2} marginTop={1}>
+        <Text bold color={theme.permission}>
+          {taskName(shown)}
+        </Text>
+        {isAgent(shown) ? (
+          <>
+            <Text color={theme.secondary}>
+              {[shown.subagentType, runtime(shown), `${shortCount(shown.tokens)} tokens`, plural(shown.toolUses, "tool"), shown.model].filter(Boolean).join(" · ")}
+            </Text>
+            <Box flexDirection="column" marginTop={1}>
+              <Text bold>Progress</Text>
+              {shown.steps.length ? (
+                shown.steps.slice(-8).map((step, i, list) => (
+                  <Text key={i} wrap="truncate-end" color={i === list.length - 1 ? undefined : theme.secondary}>
+                    {`${i === list.length - 1 ? "›" : " "} ${step}`}
+                  </Text>
+                ))
+              ) : (
+                <Text color={theme.secondary}>No tool uses yet</Text>
+              )}
+            </Box>
+            <Box flexDirection="column" marginTop={1}>
+              <Text bold>Prompt</Text>
+              <Text wrap="truncate-end">{shown.prompt.split("\n").slice(0, 6).join("\n")}</Text>
+            </Box>
+          </>
+        ) : (
+          <>
+            <Text color={theme.secondary}>shell</Text>
+            <Box flexDirection="column" marginTop={1}>
+              <Text>{`Status:    ${shown.status}`}</Text>
+              <Text>{`Runtime:   ${runtime(shown)}`}</Text>
+              <Text wrap="truncate-end">{`Command:   ${shown.command || shown.description}`}</Text>
+              {parent ? <Text>{`Subagent:  ${parent.subagentType || parent.description} subagent`}</Text> : null}
+            </Box>
+            <Box flexDirection="column" marginTop={1}>
+              <Text bold>Output</Text>
+              <Text color={theme.secondary}>{(shown.outputFile && tailFile(shown.outputFile)) || "No output yet"}</Text>
+            </Box>
+          </>
+        )}
+        {hint(`← to go back${stop} · Enter/Space to close · Esc to close`)}
+      </Box>
+    );
+  }
+
+  const nameWidth = Math.min(40, Math.max(0, ...rows.map((t) => taskName(t).length)));
+  const row = (t: Task) => {
+    const picked = t.id === rows[at]?.id;
+    const parent = t.parentTaskId ? tasks.get(t.parentTaskId) : undefined;
+    const extra = isAgent(t) ? t.model : parent ? `${parent.subagentType || parent.description} subagent` : "";
+    const name = taskName(t);
+    return (
+      <Text key={t.id} wrap="truncate-end">
+        <Text color={theme.permission}>{picked ? "❯ " : "  "}</Text>
+        <Text color={theme.secondary}>⏺ </Text>
+        <Text color={picked ? theme.permission : undefined}>{(name.length > nameWidth ? name.slice(0, nameWidth - 1) + "…" : name).padEnd(nameWidth)}</Text>
+        <Text color={theme.secondary}>{`   ${[t.status, extra].filter(Boolean).join(" · ")}`}</Text>
+      </Text>
+    );
+  };
+  return (
+    <Box flexDirection="column" paddingX={2} marginTop={1}>
+      <Text bold color={theme.permission}>
+        Background
+      </Text>
+      <Text color={theme.secondary}>{plural(rows.length, "background task")}</Text>
+      {shells.length ? <Text bold>{"  Shells"}</Text> : null}
+      {shells.map(row)}
+      {agents.length ? <Text bold>{"  Background agents"}</Text> : null}
+      {agents.map(row)}
+      <Text>{`    Earlier in this session (${tasks.earlier.length})`}</Text>
+      {hint(`↑/↓ to navigate${rows.length ? " · x to stop · Enter to view" : ""} · Esc to close`)}
     </Box>
   );
 }

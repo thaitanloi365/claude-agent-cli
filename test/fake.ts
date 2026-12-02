@@ -26,6 +26,7 @@ export class FakeQuery {
   interrupt = mock(async () => undefined);
   setPermissionMode = mock(async () => undefined);
   setModel = mock(async () => undefined);
+  stopTask = mock(async (_taskId: string) => undefined);
   rewindFiles = mock(async () => ({ canRewind: true }));
   initializationResult = mock(async () => ({ commands: [{ name: "compact", description: "Compact", argumentHint: "" }], models: [] }));
 

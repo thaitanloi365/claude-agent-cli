@@ -15,6 +15,7 @@ export type PromptKeys = {
   onExit(): void; // Ctrl+D on an empty prompt
   onPasteImage(): string | null;
   onToggleShortcuts(show: boolean): void;
+  onDownPastEnd?(): boolean; // ↓ with nowhere left to go, e.g. to the background tasks; true when it was used
 };
 
 type Props = PromptKeys & {
@@ -171,7 +172,7 @@ export function PromptInput(props: Props) {
       if (key.downArrow) {
         const down = ed.vertical(buffer, 1);
         if (down) return setBuffer(down);
-        if (!browse(1)) setBuffer({ ...buffer, cursor: buffer.text.length });
+        if (!browse(1) && !props.onDownPastEnd?.()) setBuffer({ ...buffer, cursor: buffer.text.length });
         return;
       }
       if (key.rightArrow) {

@@ -12,4 +12,5 @@ export const theme = {
   plan: "#48968c",
   acceptEdits: "#af87ff",
   userBg: "#373737",
+  background: "#00cccc", // the footer's background-task count
 };

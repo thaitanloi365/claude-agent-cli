@@ -40,7 +40,7 @@ export const MODE_LABELS: Record<string, [string | undefined, string]> = {
   default: [undefined, "ask before tools"],
   acceptEdits: ["#af87ff", "⏵⏵ accept edits on"],
   plan: ["#5fafaf", "⏸ plan mode on"],
-  bypassPermissions: ["#ff5f5f", "⏵⏵ bypass permissions on"],
+  bypassPermissions: ["#ff6b80", "⏵⏵ bypass permissions on"],
 };
 
 export const EXAMPLE_PROMPTS = [
@@ -304,5 +304,6 @@ export const SHORTCUTS: [string, string][] = [
   ["Esc / Ctrl+C", "Interrupt Claude while a turn runs"],
   ["Esc Esc on empty prompt", "Rewind to an earlier prompt (/rewind)"],
   ["Ctrl+R", "Search prompt history"],
+  ["↓ then Enter", "Background shells and subagents; x stops one"],
   ["Option+Enter, Ctrl+J, \\+Enter", "New line in the prompt"],
 ];

@@ -1,0 +1,77 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resultPreview } from "../src/render.ts";
+import { duration, tailFile, Tasks } from "../src/tasks.ts";
+
+const sys = (subtype: string, fields: Record<string, unknown>) => ({ type: "system", subtype, ...fields }) as any;
+const call = (id: string, name: string, input: Record<string, unknown>, parent: string | null = null) =>
+  ({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input }] } }) as any;
+const shell = { task_id: "b1", task_type: "local_bash", description: "Sleep a while" };
+const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };
+
+// The order the CLI sent them in a recorded run: a background shell, a background agent, and the agent's own foreground shell.
+function recorded(tasks: Tasks) {
+  const lines: (string | null)[] = [];
+  const feed = (m: any) => lines.push(tasks.handle(m));
+  feed(call("t1", "Bash", { command: "sleep 40", run_in_background: true }));
+  feed(call("t2", "Agent", { description: "Wait a bit", prompt: "Run sleep 15", run_in_background: true }));
+  feed(sys("background_tasks_changed", { tasks: [shell] }));
+  feed(sys("task_started", { ...shell, tool_use_id: "t1", is_backgrounded: true }));
+  feed({ type: "user", tool_use_result: { backgroundTaskId: "b1", backgroundOutputPath: "/tmp/b1.output" } });
+  feed(sys("background_tasks_changed", { tasks: [shell, agent] }));
+  feed(sys("task_started", { ...agent, tool_use_id: "t2", is_backgrounded: true, prompt: "Run sleep 15" }));
+  feed({ type: "user", tool_use_result: { agentId: "a1", resolvedModel: "claude-sonnet-5-5" } });
+  feed(call("t3", "Bash", { command: "sleep 15" }, "t2"));
+  feed(sys("task_progress", { task_id: "a1", description: "Running sleep 15", usage: { total_tokens: 8150, tool_uses: 1, duration_ms: 1474 } }));
+  feed(sys("task_started", { task_id: "b2", task_type: "local_bash", tool_use_id: "t3", description: "sleep 15", is_backgrounded: false, parent_task_id: "a1" }));
+  feed(sys("task_notification", { task_id: "b2", owned_by_subagent: true, status: "completed", summary: "sleep 15" }));
+  return { lines, feed };
+}
+
+describe("Tasks", () => {
+  test("tracks the background shell and agent from the CLI's task events", () => {
+    const tasks = new Tasks();
+    const { lines } = recorded(tasks);
+    expect(lines.every((l) => l === null)).toBe(true); // a subagent's own shell gets no line
+    expect(tasks.background.map((t) => t.id)).toEqual(["b1", "a1"]);
+    const [sh, ag] = tasks.background;
+    expect(sh).toMatchObject({ command: "sleep 40", outputFile: "/tmp/b1.output", status: "running" });
+    expect(ag).toMatchObject({ subagentType: "general-purpose", activity: "Running sleep 15", tokens: 8150, toolUses: 1, model: "claude-sonnet-5-5", prompt: "Run sleep 15", steps: ["Bash(sleep 15)"] });
+  });
+
+  test("a finished background task leaves the list with Claude Code's line", () => {
+    const tasks = new Tasks();
+    const { lines, feed } = recorded(tasks);
+    feed(sys("task_updated", { task_id: "a1", patch: { status: "completed" } }));
+    feed(sys("task_notification", { task_id: "a1", status: "completed", summary: "done", usage: { total_tokens: 8802, tool_uses: 1, duration_ms: 66_000 } }));
+    feed(sys("background_tasks_changed", { tasks: [shell] }));
+    feed(sys("task_notification", { task_id: "b1", status: "completed", summary: 'Background command "Sleep a while" completed (exit code 0)' }));
+    feed(sys("background_tasks_changed", { tasks: [] }));
+    expect(lines.filter(Boolean)).toEqual(['Agent "Wait a bit" finished · 1m 6s', 'Background command "Sleep a while" completed (exit code 0)']);
+    expect(tasks.background).toEqual([]);
+    expect(tasks.earlier.map((t) => [t.id, t.status])).toEqual([["b1", "completed"], ["a1", "completed"]]);
+  });
+
+  test("a stopped agent says so; a lost connection empties the list", () => {
+    const tasks = new Tasks();
+    const { lines, feed } = recorded(tasks);
+    feed(sys("task_notification", { task_id: "a1", status: "stopped", summary: "", usage: { total_tokens: 1, tool_uses: 0, duration_ms: 5000 } }));
+    expect(lines.at(-1)).toBe('Agent "Wait a bit" stopped · 5s');
+    feed(sys("task_notification", { task_id: "b1", status: "stopped", summary: "Sleep a while" }));
+    expect(lines.at(-1)).toBe('Background command "Sleep a while" stopped');
+    tasks.reset();
+    expect(tasks.background).toEqual([]);
+  });
+});
+
+test("durations, file tails and backgrounded results read as in Claude Code", () => {
+  expect([duration(21_400), duration(66_000), duration(7_500_000)]).toEqual(["21s", "1m 6s", "2h 5m"]);
+  const file = join(mkdtempSync(join(tmpdir(), "cagent-")), "out");
+  writeFileSync(file, Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\n");
+  expect(tailFile(file, 2)).toBe("line 28\nline 29");
+  expect(tailFile(join(file, "missing"))).toBe("");
+  expect(resultPreview("Bash", "Command running in background with ID: b1. Output is being written to: /tmp/x", false)).toEqual(["Running in the background (↓ to manage)"]);
+  expect(resultPreview("Agent", "Async agent launched successfully.\nagentId: a1", false)).toEqual(["Backgrounded agent (↓ to manage)"]);
+});

@@ -76,7 +76,8 @@ export function buildOptions(s: SessionSettings): Options {
     model,
     fallbackModel: config.fallback_model ? resolveModelName(config.fallback_model) : undefined,
     cwd: s.cwd,
-    tools: spec?.tools,
+    // A persona that can run commands can also start subagents and stop background tasks, as Claude Code can.
+    tools: spec?.tools?.includes("Bash") ? [...spec.tools, "Agent", "TaskStop"] : spec?.tools,
     allowedTools: config.allowed_tools ?? [],
     disallowedTools: config.disallowed_tools ?? [],
     additionalDirectories: config.add_dirs ?? [],
@@ -332,6 +333,11 @@ export class AgentSession {
     } catch {
       // nothing running, or the connection is gone
     }
+  }
+
+  /** Stop a background shell or subagent; its task_notification says when it has. */
+  async stopTask(taskId: string): Promise<void> {
+    await this.q?.stopTask(taskId);
   }
 
   async setPermissionMode(mode: string): Promise<void> {

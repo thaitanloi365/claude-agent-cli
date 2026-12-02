@@ -40,7 +40,7 @@ describe("buildOptions", () => {
     const o = options();
     expect(o.allowedTools).toEqual([]);
     expect(o.model).toBe("claude-sonnet-5-5");
-    expect(o.tools).toEqual(["Read", "Write", "Edit", "Bash", "Grep", "Glob"]);
+    expect(o.tools).toEqual(["Read", "Write", "Edit", "Bash", "Grep", "Glob", "Agent", "TaskStop"]);
     expect(o.env?.ANTHROPIC_API_KEY).toBe("k");
     expect(o.env?.CLAUDE_CONFIG_DIR).toBe(config().claude_home);
     expect(Object.keys(o.mcpServers ?? {})).toContain("cagent-system-tools");

@@ -8,7 +8,7 @@ import { MissingApiKeyError, type AgentSession } from "../agent.ts";
 import { HISTORY_FILE, HOME, resolveModelName } from "../config.ts";
 import { discoverAllMcpServers, renderMcpTable } from "../mcp.ts";
 import { normalizePermissionMode, type Ask, type PermissionChoice, type PermissionRequest } from "../permissions.ts";
-import { costLine, markdown, tail } from "../render.ts";
+import { costLine, markdown, shortCount, tail } from "../render.ts";
 import {
   ALIASES,
   appendHistory,
@@ -31,10 +31,11 @@ import { getSessions, listPrompts, oneLine, sessionLabel, sessionTitle } from ".
 import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
 import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
 import { BUILTIN_AGENTS } from "../subagents.ts";
+import { duration, Tasks, type Task } from "../tasks.ts";
 import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
-import { PermissionDialog, PickerDialog } from "./Dialogs.tsx";
+import { PermissionDialog, PickerDialog, TasksDialog } from "./Dialogs.tsx";
 import * as ed from "./editor.ts";
-import { ItemView, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
+import { ItemView, plural, ToolLine, type Entry, type ToolEntry } from "./ItemView.tsx";
 import { PromptInput } from "./PromptInput.tsx";
 import type { Option } from "./Select.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -53,7 +54,8 @@ export function askBridge() {
 
 type Dialog =
   | { kind: "permission"; request: PermissionRequest; resolve(choice: PermissionChoice): void }
-  | { kind: "picker"; title: string; options: Option<any>[]; initial?: number; resolve(value: any): void };
+  | { kind: "picker"; title: string; options: Option<any>[]; initial?: number; resolve(value: any): void }
+  | { kind: "tasks" };
 
 const REWIND_LIST = 20; // newest prompts offered; older ones scroll off a small terminal
 const RESUME_LIST = 20;
@@ -112,6 +114,8 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [buffer, setBuffer] = useState<ed.Buffer>(ed.empty);
   const [shortcuts, setShortcuts] = useState(false);
+  const tasks = useMemo(() => new Tasks(), []);
+  const [tasksFocus, setTasksFocus] = useState(false); // ↓ from the prompt selects the footer's task count
   const [suggestion, setSuggestion] = useState("");
   const [mode, setMode] = useState(session.permissionMode);
   const [model, setModel] = useState(session.model);
@@ -157,7 +161,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       commit(item) {
         if (item.kind === "tool") {
           if (item.parentId) {
-            const parent = pending.current.find((e) => e.call.id === item.parentId) ?? pending.current[pending.current.length - 1];
+            const parent = pending.current.find((e) => e.call.id === item.parentId); // none for a background agent: the Background dialog shows its steps
             if (parent) parent.subs.push(item);
           } else {
             pending.current.push({ kind: "toolEntry", call: item, subs: [], status: "running" });
@@ -184,6 +188,8 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     interruptRef.current = false;
     setInterrupting(false);
     add({ kind: "note", text: costLine(usage, once ? undefined : session.sessionSpent), color: theme.secondary });
+    const waiting = tasks.background.filter((t) => t.type === "local_agent" && !t.parentTaskId).length;
+    if (waiting) note(`✻ Waiting for ${plural(waiting, "background agent")} to finish`, theme.secondary);
     setMonthSpent(getMonthSpent());
     setBranch(gitLocation(session.cwd));
     setHadTurn(true);
@@ -206,7 +212,12 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         }),
     );
     session.listener = {
-      message: (msg) => builder.handle(msg),
+      message: (msg) => {
+        builder.handle(msg);
+        const ended = tasks.handle(msg);
+        if (ended) add({ kind: "note", text: `⏺ ${ended}` });
+        if (msg.type === "system" && /^(task_|background_tasks)/.test((msg as any).subtype)) redraw();
+      },
       turnEnd: (usage, result) => {
         showTurnEnd(usage);
         if (once) {
@@ -225,6 +236,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
       suggestion: setSuggestion,
       ended: (error) => {
         builder.endBlocks();
+        tasks.reset();
         if (error) fail("Connection Lost", error, "Your next message reconnects and carries on the conversation.");
         if (once) {
           onExit?.(undefined);
@@ -528,6 +540,16 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
 
   const placeholder = suggestion || (!hadTurn ? `Try "${example}"` : "");
   const liveRows = Math.max(4, rows - 9 - pending.current.length * 2);
+  const background = tasks.background;
+  const focused = tasksFocus && background.length > 0 && !dialog;
+  useInput(
+    (_, key) => {
+      if (key.downArrow) return;
+      setTasksFocus(false); // ↑, Esc or any other key goes back to the prompt
+      if (key.return) setDialog({ kind: "tasks" });
+    },
+    { isActive: interactive && focused },
+  );
 
   return (
     <>
@@ -569,6 +591,13 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
 
       {dialog?.kind === "permission" ? <PermissionDialog request={dialog.request} onAnswer={dialog.resolve} /> : null}
       {dialog?.kind === "picker" ? <PickerDialog title={dialog.title} options={dialog.options} initial={dialog.initial} onPick={dialog.resolve} /> : null}
+      {dialog?.kind === "tasks" ? (
+        <TasksDialog
+          tasks={tasks}
+          onStop={(id) => void session.stopTask(id).catch((error) => note(`Failed to stop the task: ${error?.message ?? error}`, "red"))}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
 
       {!once && !dialog && interactive && !exiting ? (
         <Box flexDirection="column" marginTop={1}>
@@ -579,8 +608,13 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
             suggestion={suggestion}
             history={history}
             source={source}
-            isActive={!dialog}
+            isActive={!dialog && !focused}
             width={width}
+            onDownPastEnd={() => {
+              if (!background.length) return false;
+              setTasksFocus(true);
+              return true;
+            }}
             onSubmit={(text) => void submit(text)}
             onCycleMode={() => {
               const next = modes[(modes.indexOf(session.permissionMode) + 1) % modes.length] ?? modes[0]!;
@@ -614,6 +648,9 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               sessionSpent={session.sessionSpent}
               monthSpent={monthSpent}
               cwd={session.cwd}
+              tasks={background.length}
+              focused={focused}
+              agents={background.filter((t) => t.type === "local_agent")}
               branch={branch}
               limit={limitCountdown(session.rateLimit)}
               hint={ctrlCAt ? "Press Ctrl-C again to exit" : ""}
@@ -652,7 +689,7 @@ function StatusLine({ text }: { text: string }) {
 }
 
 /** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; branch: string; limit: string; hint: string; width: number }) {
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; tasks: number; focused: boolean; agents: Task[]; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
   const parts: [string, string][] = [
@@ -684,10 +721,39 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
       ) : (
         <Text wrap="truncate-end">
           <Text color={color ?? theme.secondary}>{label}</Text>
-          <Text color={theme.secondary}>{extra}</Text>
+          {p.tasks ? (
+            <>
+              <Text color={theme.secondary}> · </Text>
+              <Text color={theme.background} inverse={p.focused}>
+                {plural(p.tasks, "background task")}
+              </Text>
+              <Text color={theme.secondary}>{p.focused ? " · enter to view tasks" : " · ↓ to manage"}</Text>
+            </>
+          ) : (
+            <Text color={theme.secondary}>{extra}</Text>
+          )}
         </Text>
       )}
+      {p.agents.length ? <AgentRows agents={p.agents} width={p.width - 4} /> : null}
     </Box>
+  );
+}
+
+/** Under the footer while subagents run in the background: the main thread, then each agent with its time and tokens. */
+function AgentRows({ agents, width }: { agents: Task[]; width: number }) {
+  useAnimation({ interval: 1000 });
+  return (
+    <>
+      <Text bold>⏺ main</Text>
+      {agents.map((t) => (
+        <Box key={t.id} width={width} justifyContent="space-between">
+          <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${t.activity || t.description}`}</Text>
+          <Box flexShrink={0} marginLeft={2}>
+            <Text color={theme.secondary}>{`${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}</Text>
+          </Box>
+        </Box>
+      ))}
+    </>
   );
 }
 

@@ -182,6 +182,9 @@ export const RESULT_PREVIEW_LINES = 4;
 export function resultPreview(name: string, text: string, isError: boolean): string[] {
   let lines = text.trim() ? text.trim().split("\n") : [];
   if (name === "Read" && !isError) lines = [`Read ${lines.length} lines`];
+  // The CLI's notes to Claude about a backgrounded call read as Claude Code shows them.
+  else if (!isError && /^Command .*background with ID: /.test(lines[0] ?? "")) lines = ["Running in the background (↓ to manage)"];
+  else if (!isError && lines[0]?.startsWith("Async agent launched")) lines = ["Backgrounded agent (↓ to manage)"];
   else if (lines.length > RESULT_PREVIEW_LINES) lines = [...lines.slice(0, RESULT_PREVIEW_LINES), `… +${lines.length - RESULT_PREVIEW_LINES} lines`];
   return lines.length ? lines : ["(no output)"];
 }
