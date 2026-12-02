@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional, Sequence
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.application import get_app
+from prompt_toolkit.application import get_app, run_in_terminal
 from prompt_toolkit.completion import Completer, Completion, PathCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition, has_completions
@@ -401,8 +401,10 @@ def interrupt_keys(on_interrupt: Callable[[], None]) -> Iterator[None]:
         yield
 
 
-async def run_turn(session: AgentInteractiveSession, text: str, images: Sequence[str] = ()) -> None:
-    """Run one turn. Esc or Ctrl+C asks Claude to stop; a second press drops the turn."""
+async def run_turn(session: AgentInteractiveSession, text: Optional[str], images: Sequence[str] = ()) -> None:
+    """Run one turn, or with no text show the one Claude began on its own.
+
+    Esc or Ctrl+C asks Claude to stop; a second press drops the turn."""
     interrupted = False
     turn = asyncio.current_task()
     pending: list[asyncio.Future] = []  # keeps the interrupt task referenced until it finishes
@@ -418,7 +420,7 @@ async def run_turn(session: AgentInteractiveSession, text: str, images: Sequence
 
     try:
         with interrupt_keys(request_interrupt):
-            await session.query(text, images)
+            await (session.follow() if text is None else session.query(text, images))
             # A cancelled permission menu restores the terminal on its way out; let it finish first.
             async with screen_lock:
                 pass
@@ -528,7 +530,14 @@ async def run_repl(
         current = session.permission_mode
         mode = modes[(modes.index(current) + 1) % len(modes)] if current in modes else modes[0]
         session.permission_mode = mode  # the toolbar redraws before the task runs
-        get_app().create_background_task(session.set_permission_mode(mode))
+        get_app().create_background_task(apply_mode(mode))
+
+    async def apply_mode(mode: str) -> None:
+        try:
+            await session.set_permission_mode(mode)
+        except Exception as e:  # uncaught, prompt_toolkit stops the prompt at "Press ENTER to continue..."
+            error = f"Failed to update permission mode: {e}"
+            await run_in_terminal(lambda: console.print(f"[red]{escape(error)}[/red]"))
 
     branch = ""  # refreshed before each prompt: the agent may switch branches, and git is too slow per keystroke
 
@@ -569,6 +578,15 @@ async def run_repl(
         refresh_interval=60,  # keeps the reset countdown current while idle
     )
     session.on_suggestion = pt_session.app.invalidate  # the suggestion lands while the prompt is already up
+
+    def show_own_turn() -> None:
+        """Close the prompt, erasing what was typed (it comes back after), so Claude's own turn shows."""
+        app = pt_session.app
+        if session.own_turn and app.future and not app.future.done():
+            app.erase_when_done = True
+            app.exit(result=None)
+
+    session.on_own_turn = show_own_turn
     prefill = ""  # a rewound prompt, put back in the input to edit and resend
 
     try:
@@ -579,7 +597,14 @@ async def run_repl(
                     ("class:prompt", f"({active_agent}) ❯ "),
                 ]
                 branch = git_location(work_dir)
-                user_input = await pt_session.prompt_async(prompt_text, default=prefill)
+                # pre_run catches a turn Claude began while no prompt was up.
+                user_input = await pt_session.prompt_async(prompt_text, default=prefill, pre_run=show_own_turn)
+                if user_input is None:
+                    pt_session.app.erase_when_done = False
+                    prefill = pt_session.default_buffer.text
+                    await run_turn(session, None)
+                    month_spent = get_month_spent()
+                    continue
                 prefill = ""
                 text = user_input.strip()
                 # An image goes only while its placeholder is still in the prompt, as in Claude Code.

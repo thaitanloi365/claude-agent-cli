@@ -175,7 +175,7 @@ async def test_switch_agent_keeps_conversation_and_sends_persona(monkeypatch):
                 prompt = "".join(b["text"] for m in [m async for m in prompt] for b in m["message"]["content"])
             sent.append(prompt)
 
-        async def receive_response(self):
+        async def receive_messages(self):
             return
             yield
 
@@ -183,9 +183,11 @@ async def test_switch_agent_keeps_conversation_and_sends_persona(monkeypatch):
             pass
 
     session.client = FakeClient()
+    session.listen()
 
     async def fake_start():
         session.client = FakeClient()
+        session.listen()
 
     monkeypatch.setattr(session, "start", fake_start)
 

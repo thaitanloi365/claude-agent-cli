@@ -1,7 +1,8 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
-from claude_agent_sdk import ResultMessage
+from claude_agent_sdk import ResultMessage, StreamEvent
 
 from claude_agent_cli import agent
 from claude_agent_cli.config import CagentConfig
@@ -109,7 +110,8 @@ async def test_start_turns_on_checkpoints_and_cuts_only_once(monkeypatch):
 async def test_a_pending_note_goes_in_its_own_block_before_the_prompt():
     session = _session()
     session.next_note = "[I ran `ls`]\nfoo\n\n"
-    session.client.receive_response = MagicMock(return_value=_no_messages())
+    session.client.receive_messages = MagicMock(return_value=_no_messages())
+    session.listen()
     await session.query("fix it")
     sent = [m async for m in session.client.query.await_args.args[0]]
     assert sent[0]["message"]["content"] == [
@@ -131,7 +133,8 @@ async def _no_messages():
 async def test_pasted_images_go_between_the_note_and_the_prompt():
     session = _session()
     session.next_note = "note\n\n"
-    session.client.receive_response = MagicMock(return_value=_no_messages())
+    session.client.receive_messages = MagicMock(return_value=_no_messages())
+    session.listen()
     await session.query("what is this?", ["AAAA"])
     sent = [m async for m in session.client.query.await_args.args[0]]
     assert [b["type"] for b in sent[0]["message"]["content"]] == ["text", "image", "text"]
@@ -212,3 +215,47 @@ async def test_print_mode_skips_the_terminal_ui_and_never_asks(tmp_path):
     assert build.call_args.kwargs["include_partial_messages"] is False
     handler.assert_not_called()
     assert seen["tap"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_claude_begins_on_its_own_is_read_while_idle_and_ends_apart():
+    # Unread, these messages filled the SDK's buffer and stalled its control requests (Shift+Tab timed out).
+    session = _session()
+    sent: asyncio.Queue = asyncio.Queue()
+
+    async def messages():
+        while True:
+            yield await sent.get()
+
+    def result(session_id):
+        return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                             num_turns=1, session_id=session_id, total_cost_usd=0.0, usage={})
+
+    session.client.receive_messages = MagicMock(return_value=messages())
+    woke = []
+    session.on_own_turn = lambda: woke.append(session.own_turn)
+    session.listen()
+
+    for _ in range(150):  # a background task finished and Claude answers it, more than the SDK buffers
+        sent.put_nowait(StreamEvent(uuid="e", session_id="s1", event={}, parent_tool_use_id=None))
+    sent.put_nowait(result("s1"))
+    await asyncio.sleep(0.01)
+    assert sent.empty() and session.inbox.qsize() == 151
+    assert woke[0] is True
+
+    # The prompt was sent before that turn was shown: it is shown first, so its result doesn't end this turn.
+    session.client.query = AsyncMock(side_effect=lambda prompt: sent.put_nowait(result("s2")))
+    with patch.object(agent, "record_usage", MagicMock()), patch.object(agent, "print_turn_cost"), \
+         patch.object(agent, "LiveStreamHandler"):
+        await session.query("hi")
+    assert session.active_session_id == "s2" and session.inbox.empty()
+    assert not session.own_turn and len(woke) == 150  # a turn being shown is not Claude's own
+
+
+@pytest.mark.asyncio
+async def test_a_closed_connection_ends_every_later_turn():
+    session = _session()
+    session.client.receive_messages = MagicMock(return_value=_no_messages())
+    session.listen()
+    assert (await session.follow()).cost_usd == 0
+    assert (await session.query("hi")).cost_usd == 0  # instead of waiting forever

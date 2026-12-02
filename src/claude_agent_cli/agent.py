@@ -345,6 +345,32 @@ class AgentInteractiveSession:
         self.resume_at: Optional[str] = None  # set by rewind: the next start loads the conversation only up to here
         self.suggestion = ""  # Claude's guess at the next prompt, sent after a turn ends
         self.on_suggestion: Callable[[], None] = lambda: None
+        self.inbox: asyncio.Queue[Any] = asyncio.Queue()  # every SDK message, read the moment it arrives
+        self.reader: Optional[asyncio.Future[None]] = None
+        self.busy = False  # a turn is being shown
+        self.own_turn = False  # Claude began a turn nobody is showing yet (a background task finished, say)
+        self.on_own_turn: Callable[[], None] = lambda: None
+
+    def listen(self) -> None:
+        """Read the connection's messages from now on, turn or no turn.
+
+        The SDK buffers 100 unread messages; once full its reader stalls, and with it every
+        control request (mode, model, interrupt) until it times out.
+        """
+        self.inbox, self.own_turn = asyncio.Queue(), False
+        self.reader = asyncio.ensure_future(self._read(self.client, self.inbox))
+
+    async def _read(self, client: Any, inbox: asyncio.Queue[Any]) -> None:
+        try:
+            async for msg in client.receive_messages():
+                inbox.put_nowait(msg)
+                if not self.busy and isinstance(msg, (AssistantMessage, StreamEvent)) and msg.parent_tool_use_id is None:
+                    self.own_turn = True
+                    self.on_own_turn()
+        except Exception as e:
+            inbox.put_nowait(e)
+        else:
+            inbox.put_nowait(None)  # the connection ended
 
     def _on_raw(self, data: dict[str, Any]) -> None:
         if data.get("type") == "prompt_suggestion":
@@ -376,6 +402,7 @@ class AgentInteractiveSession:
             transport = Tap(options, self._on_raw)
         self.client = ClaudeSDKClient(options=options, transport=transport)
         await self.client.connect()
+        self.listen()
 
     async def restart(self) -> None:
         """Reconnect with current settings, keeping the conversation."""
@@ -446,16 +473,41 @@ class AgentInteractiveSession:
         # The note gets its own text block and the typed prompt comes last, so /rewind can show what was typed.
         blocks = [{"type": "text", "text": self.next_note}] if self.next_note else []
         blocks += [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}} for data in images]
-        if blocks:
-            await self.client.query(_one_message(blocks + [{"type": "text", "text": prompt}]))
-        else:
-            await self.client.query(prompt)
-        self.next_note = ""
+        self.busy = True
+        try:
+            if self.own_turn:  # Claude began a turn of its own just now; its result would otherwise end this one
+                await self._receive("")
+            if blocks:
+                await self.client.query(_one_message(blocks + [{"type": "text", "text": prompt}]))
+            else:
+                await self.client.query(prompt)
+            self.next_note = ""
+            return await self._receive(prompt)
+        finally:
+            self.busy = False
+
+    async def follow(self) -> QueryUsage:
+        """Show a turn Claude began on its own, e.g. when a background task finished."""
+        self.busy = True
+        try:
+            return await self._receive("")
+        finally:
+            self.busy = False
+
+    async def _receive(self, prompt: str) -> QueryUsage:
+        """Show one turn's messages, up to its ResultMessage."""
+        self.own_turn = False
         last_result: Optional[ResultMessage] = None
         handler = LiveStreamHandler(show_thinking=self.show_thinking, is_interactive=True)
 
         try:
-            async for msg in self.client.receive_response():
+            while True:
+                msg = await self.inbox.get()
+                if msg is None or isinstance(msg, Exception):
+                    self.inbox.put_nowait(msg)  # the connection is over: later turns end here too
+                    if msg is None:
+                        break
+                    raise msg
                 async with screen_lock:
                     handler.handle_message(msg)
                 if isinstance(msg, ConversationResetMessage):
@@ -465,6 +517,7 @@ class AgentInteractiveSession:
                 if isinstance(msg, ResultMessage):
                     last_result = msg
                     self.active_session_id = msg.session_id
+                    break
         finally:
             handler.close()
 
@@ -501,6 +554,9 @@ class AgentInteractiveSession:
 
     async def close(self) -> None:
         """Close the agent session."""
+        if self.reader:
+            self.reader.cancel()
+            self.reader = None
         if self.client:
             try:
                 await self.client.disconnect()

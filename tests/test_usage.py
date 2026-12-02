@@ -1,5 +1,7 @@
 """Tests for usage ledger and spend calculations."""
 
+import asyncio
+
 import pytest
 
 from claude_agent_cli.usage import (
@@ -89,15 +91,19 @@ async def test_interactive_session_records_per_turn_cost(tmp_path, monkeypatch):
     ])
 
     class FakeClient:
-        async def query(self, prompt):
-            self.messages = next(turns)
+        sent: asyncio.Queue = asyncio.Queue()
 
-        async def receive_response(self):
-            for m in self.messages:
-                yield m
+        async def query(self, prompt):
+            for m in next(turns):
+                self.sent.put_nowait(m)
+
+        async def receive_messages(self):
+            while True:
+                yield await self.sent.get()
 
     session = AgentInteractiveSession(config=CagentConfig(), api_key="sk-test")
     session.client = FakeClient()
+    session.listen()
 
     costs = [(await session.query(str(i))).cost_usd for i in range(5)]
 
