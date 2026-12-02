@@ -238,6 +238,8 @@ export class AgentSession {
       includePartialMessages: true,
     });
     options.enableFileCheckpointing = true; // lets rewind undo Claude's file edits
+    // A short line on what each subagent is doing, for its footer row as in Claude Code; CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1 turns it off.
+    options.agentProgressSummaries = true;
     options.resumeSessionAt = this.resumeAt ?? undefined;
     this.resumeAt = null;
     if (promptSuggestionsEnabled(this.config)) {

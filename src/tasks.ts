@@ -10,7 +10,7 @@ export type Task = {
   id: string;
   type: string; // local_bash, local_agent, …
   description: string;
-  activity: string; // a subagent's latest progress line
+  summary: string; // the CLI's latest line on what a subagent is doing (agentProgressSummaries)
   subagentType: string;
   prompt: string;
   command: string;
@@ -72,7 +72,7 @@ export class Tasks {
   private task(id: string): Task {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", activity: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
       this.all.set(id, t);
     }
     return t;
@@ -166,7 +166,7 @@ export class Tasks {
         startedAt: Date.now(),
       });
     } else if (m.subtype === "task_progress") {
-      t.activity = m.summary || m.description || t.activity;
+      if (m.summary) t.summary = m.summary; // not m.description: that names the latest tool call, which Claude Code's row never shows
       t.tokens = m.usage?.total_tokens ?? t.tokens;
       t.toolUses = m.usage?.tool_uses ?? t.toolUses;
     } else if (m.subtype === "task_updated") {

@@ -751,7 +751,7 @@ function AgentRows({ agents, tasks, width }: { agents: Task[]; tasks: Tasks; wid
       <Text bold>⏺ main</Text>
       {agents.map((t) => {
         const waiting = tasks.waitingOn(t);
-        const what = waiting ? `${waiting.label} · ${t.description} · since ${clock(waiting.since)}` : t.activity || t.description;
+        const what = waiting ? `${waiting.label} · ${t.description} · since ${clock(waiting.since)}` : t.summary || t.description;
         return (
           <Box key={t.id} width={width} justifyContent="space-between">
             <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${what}`}</Text>

@@ -41,7 +41,7 @@ describe("Tasks", () => {
     expect([taskLabel([b1]), taskLabel([b1, b1]), taskLabel([a1]), taskLabel([a1, a1]), taskLabel([b1, a1]), taskLabel([])]).toEqual(["1 shell", "2 shells", "1 background agent", "2 background agents", "2 background tasks", "0 background tasks"]);
     const [sh, ag] = tasks.background;
     expect(sh).toMatchObject({ command: "sleep 40", outputFile: "/tmp/b1.output", status: "running" });
-    expect(ag).toMatchObject({ subagentType: "general-purpose", activity: "Running sleep 15", tokens: 8150, toolUses: 1, model: "claude-sonnet-5-5", prompt: "Run sleep 15", steps: ["Bash(sleep 15)"] });
+    expect(ag).toMatchObject({ subagentType: "general-purpose", summary: "", tokens: 8150, toolUses: 1, model: "claude-sonnet-5-5", prompt: "Run sleep 15", steps: ["Bash(sleep 15)"] });
   });
 
   test("a finished background task leaves the list with Claude Code's line", () => {
@@ -55,6 +55,14 @@ describe("Tasks", () => {
     expect(lines.filter(Boolean)).toEqual(['Agent "Wait a bit" finished · 1m 6s', 'Background command "Sleep a while" completed (exit code 0)']);
     expect(tasks.background).toEqual([]);
     expect(tasks.earlier.map((t) => [t.id, t.status])).toEqual([["a1", "completed"]]); // agents only, as in Claude Code
+  });
+
+  test("a subagent's progress summary is kept; a progress event without one leaves it", () => {
+    const tasks = new Tasks();
+    const { feed } = recorded(tasks);
+    feed(sys("task_progress", { task_id: "a1", description: "Running sleep 15", summary: "Polling task output for completion", usage: { total_tokens: 9000, tool_uses: 2, duration_ms: 30_000 } }));
+    feed(sys("task_progress", { task_id: "a1", description: "Running cat out.txt", usage: { total_tokens: 9100, tool_uses: 3, duration_ms: 31_000 } }));
+    expect(tasks.get("a1")).toMatchObject({ summary: "Polling task output for completion", tokens: 9100, toolUses: 3 });
   });
 
   test("an agent whose turn ended while its own shell runs is held: waiting, not finished, until it wakes", () => {

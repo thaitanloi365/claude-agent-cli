@@ -212,6 +212,9 @@ describe("App", () => {
     expect(plain()).toContain("✻ Waiting for 1 background agent to finish");
     expect(plain()).toContain("ask before tools · 2 background tasks · ↓ to manage");
     expect(plain()).toMatch(/⏺ main\n\s+◯ general-purpose  Wait a bit\s+\d+s/);
+    sdk.instances[0]!.emit({ type: "system", subtype: "task_progress", task_id: "a1", description: "Running sleep 15", summary: "Polling task output for completion", usage: { total_tokens: 36100, tool_uses: 2, duration_ms: 30_000 } } as any);
+    await tick(1100); // the rows redraw each second
+    expect(plain()).toMatch(/◯ general-purpose  Polling task output for completion\s+\d+s · ↓ 36\.1k tokens/);
     await type(stdin, KEYS.down);
     expect(plain()).toContain("2 background tasks · enter to view tasks");
     await type(stdin, KEYS.enter);

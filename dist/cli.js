@@ -880,6 +880,7 @@ var AgentSession = class {
       includePartialMessages: true
     });
     options.enableFileCheckpointing = true;
+    options.agentProgressSummaries = true;
     options.resumeSessionAt = this.resumeAt ?? void 0;
     this.resumeAt = null;
     if (promptSuggestionsEnabled(this.config)) {
@@ -1596,7 +1597,7 @@ var Tasks = class {
   task(id) {
     let t = this.all.get(id);
     if (!t) {
-      t = { id, type: "", description: "", activity: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
+      t = { id, type: "", description: "", summary: "", subagentType: "", prompt: "", command: "", outputFile: "", model: "", toolUseId: "", parentTaskId: "", backgrounded: false, quiet: false, status: "running", startedAt: Date.now(), endedAt: 0, tokens: 0, toolUses: 0, steps: [] };
       this.all.set(id, t);
     }
     return t;
@@ -1682,7 +1683,7 @@ var Tasks = class {
         startedAt: Date.now()
       });
     } else if (m.subtype === "task_progress") {
-      t.activity = m.summary || m.description || t.activity;
+      if (m.summary) t.summary = m.summary;
       t.tokens = m.usage?.total_tokens ?? t.tokens;
       t.toolUses = m.usage?.tool_uses ?? t.toolUses;
     } else if (m.subtype === "task_updated") {
@@ -2977,7 +2978,7 @@ function AgentRows({ agents, tasks, width }) {
     /* @__PURE__ */ jsx6(Text6, { bold: true, children: "\u23FA main" }),
     agents.map((t) => {
       const waiting = tasks.waitingOn(t);
-      const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.activity || t.description;
+      const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.summary || t.description;
       return /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `\u25EF ${t.subagentType || "agent"}  ${what}` }),
         waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })

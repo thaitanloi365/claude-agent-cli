@@ -157,6 +157,7 @@ describe("AgentSession", () => {
     expect(sdk.instances[1]!.options.resume).toBe("s1");
     expect(sdk.instances[1]!.options.resumeSessionAt).toBe("before-uuid");
     expect(sdk.instances[1]!.options.enableFileCheckpointing).toBe(true);
+    expect(sdk.instances[1]!.options.agentProgressSummaries).toBe(true);
     await s.restart();
     expect(sdk.instances[2]!.options.resumeSessionAt).toBeUndefined(); // the cut applies once
     s.close();

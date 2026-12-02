@@ -121,7 +121,7 @@ cagent
 - `Shift+Tab` switches the permission mode (ask → accept edits → plan). The current mode shows under the prompt.
 - Replies stream as live markdown with highlighted code. A spinner shows while Claude thinks or a tool runs.
 - Tool calls show as `⏺ Tool(args)` with a short `⎿` result preview, and edits show a diff with the file's line numbers. The dot blinks while the tool runs, then turns green, or red on an error. A subagent's steps show under its task while it works.
-- Background shells and subagents show as in Claude Code: the footer counts them (`3 background tasks · ↓ to manage`) and lists running agents with their time and tokens; `↓` then `Enter` opens the list, where `Enter` shows a shell's output or an agent's steps and `x` stops one.
+- Background shells and subagents show as in Claude Code: the footer counts them (`3 background tasks · ↓ to manage`) and lists running agents with their time and tokens and a short line on what each is doing (the CLI writes it about every 30 seconds, a small model call billed like any other; `CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1` turns it off); `↓` then `Enter` opens the list, where `Enter` shows a shell's output or an agent's steps and `x` stops one.
 - Permission requests use Claude Code's dialog: an arrow-key (or number) menu.
 - `Esc` or `Ctrl+C` stops the current turn without leaving the REPL; press it again if Claude doesn't stop. `Ctrl+C` twice on an empty prompt, `Ctrl+D` or `/exit` quits.
 - `Esc Esc` on an empty prompt (or `/rewind`) goes back to before an earlier prompt: restore the code, the conversation, or both. Restoring the conversation puts that prompt back in the input to edit. Only edits made with Claude's file tools are undone; changes made through Bash stay.
