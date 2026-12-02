@@ -251,6 +251,29 @@ describe("App", () => {
     session.close();
   });
 
+  test("an agent waiting on its own background shell shows Claude Code's waiting row", async () => {
+    const agent = { task_id: "a1", task_type: "local_agent", subagent_type: "general-purpose", description: "Wait a bit" };
+    const own = { task_id: "b9", task_type: "local_bash", description: "Sleep 30", parent_task_id: "a1" };
+    const { stdin, lastFrame, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [agent] } as any,
+      { type: "system", subtype: "task_started", ...agent, tool_use_id: "t2", is_backgrounded: true } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [agent, own] } as any,
+      { type: "system", subtype: "task_started", ...own, owned_by_subagent: true, tool_use_id: "t5", is_backgrounded: true } as any,
+      { type: "system", subtype: "task_notification", task_id: "a1", status: "completed", summary: "Ending my turn", usage: { total_tokens: 1, tool_uses: 1, duration_ms: 2000 } } as any,
+      { type: "system", subtype: "background_tasks_changed", tasks: [own] } as any,
+      result(),
+    ]);
+    await tick(30);
+    await type(stdin, "go", KEYS.enter);
+    await tick(50);
+    const plain = stripVTControlCharacters(lastFrame()!);
+    expect(plain).toContain("ask before tools · 1 shell · ↓ to manage");
+    expect(plain).toMatch(/⏺ main\n  ◯ general-purpose  waiting on 1 shell · Wait a bit · since \d{1,2}:\d\d [AP]M *\n?$/);
+    expect(plain).not.toContain("finished");
+    session.close();
+  });
+
   test("a permission question takes the prompt's place and the answer goes back to Claude", async () => {
     let decision: any;
     const { stdin, lastFrame, sdk, session } = app((_, fake) => {

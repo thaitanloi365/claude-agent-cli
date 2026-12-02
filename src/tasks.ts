@@ -83,9 +83,25 @@ export class Tasks {
     return [...this.live].map((id) => this.all.get(id)!).filter((t) => !t.quiet);
   }
 
-  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells. */
+  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells, and agents still waiting. */
   get earlier(): Task[] {
-    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)!).filter((t) => !t.quiet && t.type === "local_agent");
+    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)!).filter((t) => !t.quiet && t.type === "local_agent" && !this.waitingOn(t));
+  }
+
+  /** Subagents whose turn has ended while their own background work runs: the CLI wakes them when it lands. */
+  get held(): Task[] {
+    return [...this.all.values()].filter((t) => !this.live.has(t.id) && this.waitingOn(t));
+  }
+
+  /** Why a held subagent waits, as Claude Code words it ("waiting on 1 shell, 2 subagents"), and since when; null when it is not held. */
+  waitingOn(agent: Task): { label: string; since: number } | null {
+    if (agent.type !== "local_agent" || agent.status === "running") return null;
+    const mine = [...this.all.values()].filter((t) => t.parentTaskId === agent.id && (this.live.has(t.id) || this.waitingOn(t)));
+    const shells = mine.filter((t) => t.type === "local_bash");
+    const agents = mine.filter((t) => t.type === "local_agent");
+    if (!mine.length) return null;
+    const parts = [shells.length ? taskLabel(shells) : "", agents.length ? `${agents.length} subagent${agents.length === 1 ? "" : "s"}` : ""];
+    return { label: `waiting on ${parts.filter(Boolean).join(", ")}`, since: Math.min(...mine.map((t) => t.startedAt)) };
   }
 
   get(id: string): Task | undefined {
@@ -161,8 +177,8 @@ export class Tasks {
       Object.assign(t, { status: STATUS[m.status] ?? "completed", endedAt: t.endedAt || Date.now() });
       t.tokens = m.usage?.total_tokens ?? t.tokens;
       t.toolUses = m.usage?.tool_uses ?? t.toolUses;
-      // Only what Claude backgrounded from the main thread gets a line, as in Claude Code.
-      if (!t.backgrounded || t.parentTaskId || m.owned_by_subagent || t.quiet || m.skip_transcript) return null;
+      // Only what Claude backgrounded from the main thread gets a line, as in Claude Code; a held agent has not finished.
+      if (!t.backgrounded || t.parentTaskId || m.owned_by_subagent || t.quiet || m.skip_transcript || this.waitingOn(t)) return null;
       const verb = t.status === "completed" ? "finished" : t.status;
       if (t.type === "local_agent") return `Agent "${t.description}" ${verb} · ${duration(m.usage?.duration_ms ?? t.endedAt - t.startedAt)}`;
       // A stopped shell's summary is only its description; a finished one's carries the exit code.

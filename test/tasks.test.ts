@@ -57,6 +57,35 @@ describe("Tasks", () => {
     expect(tasks.earlier.map((t) => [t.id, t.status])).toEqual([["a1", "completed"]]); // agents only, as in Claude Code
   });
 
+  test("an agent whose turn ended while its own shell runs is held: waiting, not finished, until it wakes", () => {
+    // As recorded: the agent backgrounds a shell and ends its turn; the CLI marks it completed and drops it from the live list.
+    const tasks = new Tasks();
+    const lines: (string | null)[] = [];
+    const feed = (m: any) => lines.push(tasks.handle(m));
+    const own = { task_id: "b9", task_type: "local_bash", description: "Sleep 30 seconds in background", parent_task_id: "a1" };
+    feed(sys("background_tasks_changed", { tasks: [agent] }));
+    feed(sys("task_started", { ...agent, tool_use_id: "t2", is_backgrounded: true }));
+    feed(sys("background_tasks_changed", { tasks: [agent, own] }));
+    feed(sys("task_started", { ...own, owned_by_subagent: true, tool_use_id: "t5", is_backgrounded: true }));
+    feed(sys("task_updated", { task_id: "a1", patch: { status: "completed" } }));
+    feed(sys("task_notification", { task_id: "a1", status: "completed", summary: "Ending my turn", usage: { total_tokens: 8991, tool_uses: 1, duration_ms: 2287 } }));
+    feed(sys("background_tasks_changed", { tasks: [own] }));
+    expect(lines.filter(Boolean)).toEqual([]);
+    expect(tasks.held.map((t) => t.id)).toEqual(["a1"]);
+    expect(tasks.waitingOn(tasks.get("a1")!)?.label).toBe("waiting on 1 shell");
+    expect(tasks.earlier).toEqual([]);
+    // The shell lands and wakes the agent: a new run of the same task, then it really finishes.
+    feed(sys("task_notification", { task_id: "b9", owned_by_subagent: true, status: "completed", summary: "done" }));
+    feed(sys("background_tasks_changed", { tasks: [agent] }));
+    feed(sys("task_started", { ...agent, tool_use_id: "t2", is_backgrounded: true }));
+    expect(tasks.held).toEqual([]);
+    expect(tasks.background.map((t) => [t.id, t.status])).toEqual([["a1", "running"]]);
+    feed(sys("task_notification", { task_id: "a1", status: "completed", summary: "done", usage: { total_tokens: 9500, tool_uses: 1, duration_ms: 4000 } }));
+    feed(sys("background_tasks_changed", { tasks: [] }));
+    expect(lines.filter(Boolean)).toEqual(['Agent "Wait a bit" finished · 4s']);
+    expect(tasks.earlier.map((t) => t.id)).toEqual(["a1"]);
+  });
+
   test("a stopped agent says so; a lost connection empties the list", () => {
     const tasks = new Tasks();
     const { lines, feed } = recorded(tasks);

@@ -1605,9 +1605,23 @@ var Tasks = class {
   get background() {
     return [...this.live].map((id) => this.all.get(id)).filter((t) => !t.quiet);
   }
-  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells. */
+  /** Background subagents that have ended this session; Claude Code's Earlier list leaves out shells, and agents still waiting. */
   get earlier() {
-    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)).filter((t) => !t.quiet && t.type === "local_agent");
+    return [...this.seen].filter((id) => !this.live.has(id)).map((id) => this.all.get(id)).filter((t) => !t.quiet && t.type === "local_agent" && !this.waitingOn(t));
+  }
+  /** Subagents whose turn has ended while their own background work runs: the CLI wakes them when it lands. */
+  get held() {
+    return [...this.all.values()].filter((t) => !this.live.has(t.id) && this.waitingOn(t));
+  }
+  /** Why a held subagent waits, as Claude Code words it ("waiting on 1 shell, 2 subagents"), and since when; null when it is not held. */
+  waitingOn(agent) {
+    if (agent.type !== "local_agent" || agent.status === "running") return null;
+    const mine = [...this.all.values()].filter((t) => t.parentTaskId === agent.id && (this.live.has(t.id) || this.waitingOn(t)));
+    const shells = mine.filter((t) => t.type === "local_bash");
+    const agents = mine.filter((t) => t.type === "local_agent");
+    if (!mine.length) return null;
+    const parts = [shells.length ? taskLabel(shells) : "", agents.length ? `${agents.length} subagent${agents.length === 1 ? "" : "s"}` : ""];
+    return { label: `waiting on ${parts.filter(Boolean).join(", ")}`, since: Math.min(...mine.map((t) => t.startedAt)) };
   }
   get(id) {
     return this.all.get(id);
@@ -1679,7 +1693,7 @@ var Tasks = class {
       Object.assign(t, { status: STATUS[m.status] ?? "completed", endedAt: t.endedAt || Date.now() });
       t.tokens = m.usage?.total_tokens ?? t.tokens;
       t.toolUses = m.usage?.tool_uses ?? t.toolUses;
-      if (!t.backgrounded || t.parentTaskId || m.owned_by_subagent || t.quiet || m.skip_transcript) return null;
+      if (!t.backgrounded || t.parentTaskId || m.owned_by_subagent || t.quiet || m.skip_transcript || this.waitingOn(t)) return null;
       const verb = t.status === "completed" ? "finished" : t.status;
       if (t.type === "local_agent") return `Agent "${t.description}" ${verb} \xB7 ${duration(m.usage?.duration_ms ?? t.endedAt - t.startedAt)}`;
       return t.status !== "stopped" && m.summary ? m.summary : `Background command "${t.description}" ${verb}`;
@@ -2896,9 +2910,10 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           sessionSpent: session.sessionSpent,
           monthSpent,
           cwd: session.cwd,
-          tasks: background.length ? taskLabel(background) : "",
+          count: background.length ? taskLabel(background) : "",
           focused,
-          agents: background.filter((t) => t.type === "local_agent"),
+          agents: [...background.filter((t) => t.type === "local_agent"), ...tasks.held],
+          tasks,
           branch,
           limit: limitCountdown(session.rateLimit),
           hint: ctrlCAt ? "Press Ctrl-C again to exit" : "",
@@ -2946,23 +2961,28 @@ function Footer(p) {
     ] }, c)) }),
     p.hint ? /* @__PURE__ */ jsx6(Text6, { color: theme.warning, children: p.hint }) : /* @__PURE__ */ jsxs6(Text6, { wrap: "truncate-end", children: [
       /* @__PURE__ */ jsx6(Text6, { color: color ?? theme.secondary, children: label }),
-      p.tasks ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
+      p.count ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: " \xB7 " }),
-        /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: p.tasks }),
+        /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: p.count }),
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: p.focused ? " \xB7 enter to view tasks" : " \xB7 \u2193 to manage" })
       ] }) : /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: extra })
     ] }),
-    p.agents.length ? /* @__PURE__ */ jsx6(AgentRows, { agents: p.agents, width: p.width - 4 }) : null
+    p.agents.length ? /* @__PURE__ */ jsx6(AgentRows, { agents: p.agents, tasks: p.tasks, width: p.width - 4 }) : null
   ] });
 }
-function AgentRows({ agents, width }) {
+function AgentRows({ agents, tasks, width }) {
   useAnimation3({ interval: 1e3 });
+  const clock = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return /* @__PURE__ */ jsxs6(Fragment3, { children: [
     /* @__PURE__ */ jsx6(Text6, { bold: true, children: "\u23FA main" }),
-    agents.map((t) => /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
-      /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `\u25EF ${t.subagentType || "agent"}  ${t.activity || t.description}` }),
-      /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
-    ] }, t.id))
+    agents.map((t) => {
+      const waiting = tasks.waitingOn(t);
+      const what = waiting ? `${waiting.label} \xB7 ${t.description} \xB7 since ${clock(waiting.since)}` : t.activity || t.description;
+      return /* @__PURE__ */ jsxs6(Box6, { width, justifyContent: "space-between", children: [
+        /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-end", children: `\u25EF ${t.subagentType || "agent"}  ${what}` }),
+        waiting ? null : /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, marginLeft: 2, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: `${duration(Date.now() - t.startedAt)}${t.tokens ? ` \xB7 \u2193 ${shortCount(t.tokens)} tokens` : ""}` }) })
+      ] }, t.id);
+    })
   ] });
 }
 function Shortcuts() {

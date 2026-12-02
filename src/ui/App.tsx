@@ -648,9 +648,10 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               sessionSpent={session.sessionSpent}
               monthSpent={monthSpent}
               cwd={session.cwd}
-              tasks={background.length ? taskLabel(background) : ""}
+              count={background.length ? taskLabel(background) : ""}
               focused={focused}
-              agents={background.filter((t) => t.type === "local_agent")}
+              agents={[...background.filter((t) => t.type === "local_agent"), ...tasks.held]}
+              tasks={tasks}
               branch={branch}
               limit={limitCountdown(session.rateLimit)}
               hint={ctrlCAt ? "Press Ctrl-C again to exit" : ""}
@@ -689,7 +690,7 @@ function StatusLine({ text }: { text: string }) {
 }
 
 /** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; tasks: string; focused: boolean; agents: Task[]; branch: string; limit: string; hint: string; width: number }) {
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; count: string; focused: boolean; agents: Task[]; tasks: Tasks; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
   const parts: [string, string][] = [
@@ -721,11 +722,11 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
       ) : (
         <Text wrap="truncate-end">
           <Text color={color ?? theme.secondary}>{label}</Text>
-          {p.tasks ? (
+          {p.count ? (
             <>
               <Text color={theme.secondary}> · </Text>
               <Text color={theme.background} inverse={p.focused}>
-                {p.tasks}
+                {p.count}
               </Text>
               <Text color={theme.secondary}>{p.focused ? " · enter to view tasks" : " · ↓ to manage"}</Text>
             </>
@@ -734,25 +735,34 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
           )}
         </Text>
       )}
-      {p.agents.length ? <AgentRows agents={p.agents} width={p.width - 4} /> : null}
+      {p.agents.length ? <AgentRows agents={p.agents} tasks={p.tasks} width={p.width - 4} /> : null}
     </Box>
   );
 }
 
-/** Under the footer while subagents run in the background: the main thread, then each agent with its time and tokens. */
-function AgentRows({ agents, width }: { agents: Task[]; width: number }) {
+/** Under the footer while subagents run in the background: the main thread, then each agent with its time and tokens,
+ * or what it waits on once its turn has ended ("waiting on 1 shell · Wait a bit · since 1:24 AM"). */
+function AgentRows({ agents, tasks, width }: { agents: Task[]; tasks: Tasks; width: number }) {
   useAnimation({ interval: 1000 });
+  // shortcut: the time of day only, as Claude Code shows it for today; a wait from an earlier day shows no date.
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   return (
     <>
       <Text bold>⏺ main</Text>
-      {agents.map((t) => (
-        <Box key={t.id} width={width} justifyContent="space-between">
-          <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${t.activity || t.description}`}</Text>
-          <Box flexShrink={0} marginLeft={2}>
-            <Text color={theme.secondary}>{`${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}</Text>
+      {agents.map((t) => {
+        const waiting = tasks.waitingOn(t);
+        const what = waiting ? `${waiting.label} · ${t.description} · since ${clock(waiting.since)}` : t.activity || t.description;
+        return (
+          <Box key={t.id} width={width} justifyContent="space-between">
+            <Text color={theme.secondary} wrap="truncate-end">{`◯ ${t.subagentType || "agent"}  ${what}`}</Text>
+            {waiting ? null : (
+              <Box flexShrink={0} marginLeft={2}>
+                <Text color={theme.secondary}>{`${duration(Date.now() - t.startedAt)}${t.tokens ? ` · ↓ ${shortCount(t.tokens)} tokens` : ""}`}</Text>
+              </Box>
+            )}
           </Box>
-        </Box>
-      ))}
+        );
+      })}
     </>
   );
 }
