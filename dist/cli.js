@@ -204,9 +204,11 @@ function panel(lines, opts = {}) {
 }
 function table(title, head, rows, columns = process.stdout.columns || 100) {
   const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
+  const floors = head.map((h) => Math.max(12, ...h.split(/\s+/).map((word) => stringWidth(word) + 2)));
   for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
-    const widest = widths.indexOf(Math.max(...widths));
-    if (widths[widest] <= 12) break;
+    const room = widths.map((w, i) => w > floors[i] ? w : 0);
+    const widest = room.indexOf(Math.max(...room));
+    if (!room[widest]) break;
     widths[widest]--;
   }
   if (widths.reduce((a, b) => a + b, 0) + head.length + 1 > columns) {

@@ -91,12 +91,17 @@ describe("skills", () => {
     expect(parseSkillMetadata(dir).description).toBe("First line of prose.");
   });
 
-  test("a 40-column table breaks long paths across lines instead of cutting them", () => {
+  test("a narrow table cuts no heading or path: a grid down to 41 columns, then a list", () => {
     const source = "/opt/shared/team/.agents/skills";
-    const lines = renderSkillsTable({ deploy: { name: "deploy", description: "Ship it", source } } as any, 40).split("\n");
-    expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(40);
-    expect(lines.map((l) => l.split("│")[3]?.trim() ?? "").join("")).toContain(source);
-    expect(lines.slice(3).join("\n")).not.toContain("…"); // the heading row may still be cut
+    const skills = { deploy: { name: "deploy", description: "Ship it", source } } as any;
+    const grid = renderSkillsTable(skills, 41).split("\n");
+    expect(Math.max(...grid.map((l) => l.length))).toBeLessThanOrEqual(41);
+    expect(grid[2]).toMatch(/│ Skill Name │ Description │ Source +│/);
+    expect(grid.map((l) => l.split("│")[3]?.trim() ?? "").join("")).toContain(source);
+    expect(grid.join("\n")).not.toContain("…");
+    const list = renderSkillsTable(skills, 40);
+    expect(list).not.toContain("┌");
+    expect(list).toContain("Description: Ship it");
   });
 });
 

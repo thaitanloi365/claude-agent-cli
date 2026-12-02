@@ -81,10 +81,13 @@ export function panel(lines: string[], opts: { title?: string; subtitle?: string
 /** A titled table with dim borders, as the rich tables of the Python cagent looked; it fits the terminal. */
 export function table(title: string, head: string[], rows: string[][], columns = process.stdout.columns || 100): string {
   const widths = head.map((h, i) => Math.max(stringWidth(h), ...rows.map((r) => Math.max(...String(r[i] ?? "").split("\n").map((l) => stringWidth(l))))) + 2);
+  // No column goes below 12 cells (narrower ones squeeze values into slivers) or its heading's longest word (so headings stay whole).
+  const floors = head.map((h) => Math.max(12, ...h.split(/\s+/).map((word) => stringWidth(word) + 2)));
   // Trim the widest column a cell at a time, so a narrow terminal (a phone) narrows every wide column, not just one.
   for (let over = widths.reduce((a, b) => a + b, 0) + head.length + 1 - columns; over > 0; over--) {
-    const widest = widths.indexOf(Math.max(...widths));
-    if (widths[widest]! <= 12) break; // narrower cells cut most values to a few letters
+    const room = widths.map((w, i) => (w > floors[i]! ? w : 0));
+    const widest = room.indexOf(Math.max(...room));
+    if (!room[widest]) break;
     widths[widest]!--;
   }
   // Too narrow for the grid even then: list each row as "Heading: value" lines, which stay readable at any width.
