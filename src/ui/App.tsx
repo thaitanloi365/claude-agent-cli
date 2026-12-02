@@ -5,7 +5,7 @@ import chalk from "chalk";
 import { Box, Static, Text, useAnimation, useApp, useInput, useStdout, useWindowSize } from "ink";
 import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { MissingApiKeyError, type AgentSession } from "../agent.ts";
-import { HISTORY_FILE, resolveModelName } from "../config.ts";
+import { HISTORY_FILE, HOME, resolveModelName } from "../config.ts";
 import { discoverAllMcpServers, renderMcpTable } from "../mcp.ts";
 import { normalizePermissionMode, type Ask, type PermissionChoice, type PermissionRequest } from "../permissions.ts";
 import { costLine, markdown, tail } from "../render.ts";
@@ -613,6 +613,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               agent={agent}
               sessionSpent={session.sessionSpent}
               monthSpent={monthSpent}
+              cwd={session.cwd}
               branch={branch}
               limit={limitCountdown(session.rateLimit)}
               hint={ctrlCAt ? "Press Ctrl-C again to exit" : ""}
@@ -650,31 +651,42 @@ function StatusLine({ text }: { text: string }) {
   );
 }
 
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; branch: string; limit: string; hint: string; width: number }) {
+/** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
+function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
-  const right = [resolveModelName(p.model), p.agent, `$${p.sessionSpent.toFixed(4)}`, `month $${p.monthSpent.toFixed(2)}`, p.branch ? `⎇ ${p.branch}` : "", p.limit]
-    .filter(Boolean)
-    .join(" · ");
-  // The hints give way first when the line is too narrow for both sides.
-  const room = p.width - 4 - right.length - label.length - 2;
+  const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
+  const parts: [string, string][] = [
+    [resolveModelName(p.model), "cyan"],
+    [cwd, "blue"],
+    [p.branch, "yellow"],
+    [p.agent, "magenta"],
+    [`$${p.sessionSpent.toFixed(4)} · month $${p.monthSpent.toFixed(2)}`, "green"],
+    [p.limit, "gray"],
+  ];
+  const room = p.width - 4 - label.length;
   const extra = room >= 39 ? " (shift+tab to cycle) · ? for shortcuts" : room >= 21 ? " (shift+tab to cycle)" : "";
   return (
-    <Box paddingX={2} width={p.width} justifyContent="space-between">
-      <Box flexShrink={0}>
-        {p.hint ? (
-          <Text color={theme.warning}>{p.hint}</Text>
-        ) : (
-          <Text>
-            <Text color={color ?? theme.secondary}>{label}</Text>
-            <Text color={theme.secondary}>{extra}</Text>
-          </Text>
-        )}
-      </Box>
-      <Box marginLeft={2} flexShrink={1}>
-        <Text color={theme.secondary} wrap="truncate-start">
-          {right}
+    <Box flexDirection="column" paddingX={2} width={p.width}>
+      <Text wrap="truncate-end">
+        {parts
+          .filter(([text]) => text)
+          .map(([text, c], i) => (
+            <Text key={c}>
+              {i ? <Text dimColor>{" | "}</Text> : null}
+              <Text color={c} dimColor>
+                {text}
+              </Text>
+            </Text>
+          ))}
+      </Text>
+      {p.hint ? (
+        <Text color={theme.warning}>{p.hint}</Text>
+      ) : (
+        <Text wrap="truncate-end">
+          <Text color={color ?? theme.secondary}>{label}</Text>
+          <Text color={theme.secondary}>{extra}</Text>
         </Text>
-      </Box>
+      )}
     </Box>
   );
 }

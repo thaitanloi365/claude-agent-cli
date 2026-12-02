@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import { render } from "ink-testing-library";
 import React, { useState } from "react";
+import { stripVTControlCharacters } from "node:util";
 import { AgentSession } from "../src/agent.ts";
 import { defaultConfig } from "../src/config.ts";
 import { App, askBridge } from "../src/ui/App.tsx";
@@ -178,6 +179,15 @@ describe("App", () => {
     expect(screen).toContain("Done now.");
     expect(screen).toContain("✻ $0.0123");
     expect(lastFrame()).toContain("$0.0123 · month");
+    session.close();
+  });
+
+  test("the footer is Claude Code's: a status line, then the mode alone on the last line", async () => {
+    const { lastFrame, session } = app(() => []);
+    await tick(30);
+    const [status, mode] = stripVTControlCharacters(lastFrame()!).split("\n").slice(-2) as [string, string];
+    expect(status).toMatch(/^  \S+ \| \/tmp \| .*\$0\.0000 · month \$/);
+    expect(mode.trimEnd()).toBe("  ask before tools (shift+tab to cycle) · ? for shortcuts");
     session.close();
   });
 

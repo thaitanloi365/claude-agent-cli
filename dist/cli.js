@@ -2613,6 +2613,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           agent,
           sessionSpent: session.sessionSpent,
           monthSpent,
+          cwd: session.cwd,
           branch,
           limit: limitCountdown(session.rateLimit),
           hint: ctrlCAt ? "Press Ctrl-C again to exit" : "",
@@ -2642,15 +2643,26 @@ function StatusLine({ text: text2 }) {
 }
 function Footer(p) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [void 0, p.mode];
-  const right2 = [resolveModelName(p.model), p.agent, `$${p.sessionSpent.toFixed(4)}`, `month $${p.monthSpent.toFixed(2)}`, p.branch ? `\u2387 ${p.branch}` : "", p.limit].filter(Boolean).join(" \xB7 ");
-  const room = p.width - 4 - right2.length - label.length - 2;
+  const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
+  const parts = [
+    [resolveModelName(p.model), "cyan"],
+    [cwd, "blue"],
+    [p.branch, "yellow"],
+    [p.agent, "magenta"],
+    [`$${p.sessionSpent.toFixed(4)} \xB7 month $${p.monthSpent.toFixed(2)}`, "green"],
+    [p.limit, "gray"]
+  ];
+  const room = p.width - 4 - label.length;
   const extra = room >= 39 ? " (shift+tab to cycle) \xB7 ? for shortcuts" : room >= 21 ? " (shift+tab to cycle)" : "";
-  return /* @__PURE__ */ jsxs6(Box6, { paddingX: 2, width: p.width, justifyContent: "space-between", children: [
-    /* @__PURE__ */ jsx6(Box6, { flexShrink: 0, children: p.hint ? /* @__PURE__ */ jsx6(Text6, { color: theme.warning, children: p.hint }) : /* @__PURE__ */ jsxs6(Text6, { children: [
+  return /* @__PURE__ */ jsxs6(Box6, { flexDirection: "column", paddingX: 2, width: p.width, children: [
+    /* @__PURE__ */ jsx6(Text6, { wrap: "truncate-end", children: parts.filter(([text2]) => text2).map(([text2, c], i) => /* @__PURE__ */ jsxs6(Text6, { children: [
+      i ? /* @__PURE__ */ jsx6(Text6, { dimColor: true, children: " | " }) : null,
+      /* @__PURE__ */ jsx6(Text6, { color: c, dimColor: true, children: text2 })
+    ] }, c)) }),
+    p.hint ? /* @__PURE__ */ jsx6(Text6, { color: theme.warning, children: p.hint }) : /* @__PURE__ */ jsxs6(Text6, { wrap: "truncate-end", children: [
       /* @__PURE__ */ jsx6(Text6, { color: color ?? theme.secondary, children: label }),
       /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: extra })
-    ] }) }),
-    /* @__PURE__ */ jsx6(Box6, { marginLeft: 2, flexShrink: 1, children: /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, wrap: "truncate-start", children: right2 }) })
+    ] })
   ] });
 }
 function Shortcuts() {
