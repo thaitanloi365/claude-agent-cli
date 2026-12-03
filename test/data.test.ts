@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
+import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { backgroundOf, onThemeChange, setTheme, terminalBackground, theme, tmuxControlMode, watchTerminalTheme } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
@@ -165,8 +166,12 @@ describe("terminal background", () => {
     t = await stalled(["é\x1b]11;rgb:0/0"], "utf8");
     expect(t.read()).toBe("é");
     expect(await t.next("/0\x1b\\ok")).toBe("ok"); // ST-terminated rest, read as utf8 strings
+    // device attributes: their rest counts only as exactly what the terminal's whole answer, seen before, still lacks
+    await ask(() => ["\x1b]11;rgb:0/0/0\x07", "\x1b[?62;22c"]); // a whole answer, remembered
     t = await stalled(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"]);
-    expect([t.background, await t.next("c"), await t.next("22c")]).toEqual(["dark", "c", ""]); // a typed "c" isn't a rest
+    expect([t.background, await t.next("c"), await t.next("2c"), await t.next("22c")]).toEqual(["dark", "c", "2c", ""]); // digits and c typed pass
+    t = await stalled(["\x1b]11;rgb:0/0/0\x07\x1b[?99;"]); // not how this terminal answers: nothing told from keys, nothing taken
+    expect(await t.next("22c")).toBe("22c");
     t = await stalled(["\x1b]11;rgb:0/0/0\x1b"]); // cut between the two bytes of its end: the "\\" left is a key too
     expect(await t.next("\\")).toBe("\\");
     // a newer stalled answer replaces the older one's watch, on the same stdin, and reads still work after
@@ -207,6 +212,36 @@ describe("terminal background", () => {
     expect([tmuxControlMode({ TMUX, TERM: "tmux-256color" }, tmux("1\n")), tmuxControlMode({ TMUX }, tmux("0\n")), tmuxControlMode({ TMUX }, tmux("", 1))]).toEqual([true, false, false]);
     expect(asked).toBe(3); // tmux asked only with no TERM_PROGRAM to go by
   });
+
+  // Node's TTY stream, which Bun's PassThrough doesn't mimic: pausing after a flowing read once left stdin dead for Ink.
+  test.skipIf(process.platform !== "darwin")("on a real terminal (Node, a pty), keys reach a reader added after the query, as Ink's is", async () => {
+    const probe = `
+      import { terminalBackground } from ${JSON.stringify(join(import.meta.dir, "../src/ui/theme.ts"))};
+      const background = await terminalBackground(process.stdin, process.stdout, 1000, null);
+      process.stdin.setRawMode(true);
+      process.stdin.setEncoding("utf8");
+      let got = "";
+      process.stdin.on("readable", () => { for (let c; (c = process.stdin.read()) !== null; ) got += c; });
+      process.stdout.write("READY\\n");
+      setTimeout(() => (process.stdout.write("RESULT " + JSON.stringify({ background, got }) + "\\n"), process.exit(0)), 500);`;
+    // script gives node a pty; cat makes its stdin a pipe, which script needs (Bun's are sockets).
+    const child = spawn("sh", ["-c", 'cat | script -q /dev/null node --input-type=module -e "$PROBE"'], { env: { ...process.env, PROBE: probe }, stdio: ["pipe", "pipe", "inherit"] });
+    let out = "";
+    const result = await new Promise<string>((resolve) => {
+      let answered = false;
+      let typed = false;
+      child.stdout.on("data", (chunk) => {
+        out += chunk;
+        if (!answered && out.includes("\x1b]11;?")) (answered = true), child.stdin.write("\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62;22c");
+        if (!typed && out.includes("READY")) (typed = true), child.stdin.write("hi");
+        const found = /RESULT (.*)\r?\n/.exec(out);
+        if (found) resolve(found[1]!);
+      });
+      child.on("exit", () => resolve(out));
+    });
+    child.kill();
+    expect(JSON.parse(result)).toEqual({ background: "light", got: "hi" });
+  }, 15_000);
 
   test("a theme report while the UI runs asks again, keeps the answer from Ink, and redraws on a change", async () => {
     const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: true, setRawMode(on: boolean) { input.isRaw = on; return input; } });

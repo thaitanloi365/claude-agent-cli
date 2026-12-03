@@ -300,9 +300,11 @@ async function terminalBackground(input = process.stdin, output = process.stdout
   let reply = "";
   let check = () => {
   };
-  const onData = (chunk) => {
-    reply += chunk.toString("latin1");
-    check();
+  const onReadable = () => {
+    for (let chunk; (chunk = input.read()) !== null; ) {
+      reply += typeof chunk === "string" ? Buffer.from(chunk, input.readableEncoding ?? "utf8").toString("latin1") : chunk.toString("latin1");
+      check();
+    }
   };
   const until = (ready, ms) => new Promise((resolve2) => {
     const finish = () => {
@@ -318,8 +320,7 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     check();
   });
   input.setRawMode(true);
-  input.on("data", onData);
-  input.resume();
+  input.on("readable", onReadable);
   try {
     if (mux) {
       output.write(`\x1BP${mux === "tmux" ? "tmux;" : ""}${QUERY.replaceAll("\x1B", "\x1B\x1B")}\x1B\\`);
@@ -331,20 +332,23 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     if (UNFINISHED.test(reply)) await until(() => !UNFINISHED.test(reply), timeoutMs);
     return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
   } finally {
-    input.off("data", onData);
+    input.off("readable", onReadable);
     input.setRawMode(wasRaw);
-    input.pause();
+    attributes = ATTRIBUTES.exec(reply)?.[0] ?? attributes;
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
-    if (keys.length) input.unshift(keys);
-    if (cut) dropRest(input, cut, keys);
+    if (keys.length) input.unshift(input.readableEncoding ? keys.toString(input.readableEncoding) : keys);
+    if (cut && !cut.endsWith("\x1B") && (!cut.startsWith("\x1B[") || attributes?.startsWith(cut))) dropRest(input, cut, keys);
   }
 }
 var unwatchRest = () => {
 };
+var attributes;
 function restLength(cut, text2) {
-  if (cut.startsWith("\x1B[")) return /^[\d;]+c/.exec(text2)?.[0].length ?? 0;
-  if (cut.endsWith("\x1B")) return 0;
+  if (cut.startsWith("\x1B[")) {
+    const missing = attributes?.startsWith(cut) ? attributes.slice(cut.length) : "";
+    return missing && text2.startsWith(missing) ? missing.length : 0;
+  }
   const found = /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i.exec(text2)?.[0];
   const spec = found ? /^\x1b\]11;([^\x07\x1b]*)/.exec(cut + found)?.[1] : void 0;
   return spec && /^(?:rgba?:[0-9a-f]{1,4}(?:\/[0-9a-f]{1,4}){2,3}|#(?:[0-9a-f]{3})+)$/i.test(spec) ? found.length : 0;

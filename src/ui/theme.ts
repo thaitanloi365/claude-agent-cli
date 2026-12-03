@@ -166,9 +166,13 @@ export async function terminalBackground(input = process.stdin, output = process
   const wasRaw = input.isRaw;
   let reply = "";
   let check = () => {};
-  const onData = (chunk: Buffer) => {
-    reply += chunk.toString("latin1");
-    check();
+  // Read as Ink does, on "readable": no flowing, no pause. Pausing after a flowing read leaves one pending, and then Node never
+  // starts reading the terminal again for Ink's listener, so no key would arrive.
+  const onReadable = () => {
+    for (let chunk: Buffer | string | null; (chunk = input.read()) !== null; ) {
+      reply += typeof chunk === "string" ? Buffer.from(chunk, input.readableEncoding ?? "utf8").toString("latin1") : chunk.toString("latin1");
+      check();
+    }
   };
   /** Resolves once `ready` holds for the reply so far, or after `ms`. */
   const until = (ready: () => boolean, ms: number) =>
@@ -185,8 +189,7 @@ export async function terminalBackground(input = process.stdin, output = process
       check();
     });
   input.setRawMode(true);
-  input.on("data", onData);
-  input.resume();
+  input.on("readable", onReadable);
   try {
     if (mux) {
       output.write(`\x1bP${mux === "tmux" ? "tmux;" : ""}${QUERY.replaceAll("\x1b", "\x1b\x1b")}\x1b\\`);
@@ -199,27 +202,31 @@ export async function terminalBackground(input = process.stdin, output = process
     if (UNFINISHED.test(reply)) await until(() => !UNFINISHED.test(reply), timeoutMs);
     return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
   } finally {
-    input.off("data", onData);
+    input.off("readable", onReadable);
     input.setRawMode(wasRaw);
-    input.pause();
     // Keys typed while asking go back to the front of stdin for Ink to read, as in Claude Code; only the answers are taken,
     // and an answer still unfinished is dropped, with its rest when that comes.
+    attributes = ATTRIBUTES.exec(reply)?.[0] ?? attributes;
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
-    if (keys.length) input.unshift(keys);
-    if (cut) dropRest(input, cut, keys);
+    if (keys.length) input.unshift(input.readableEncoding ? keys.toString(input.readableEncoding) : keys); // in the form Ink reads
+    // Watched only when a rest can be told from keys: not the lone "\" an ST cut leaves, nor unknown device attributes.
+    if (cut && !cut.endsWith("\x1b") && (!cut.startsWith("\x1b[") || attributes?.startsWith(cut))) dropRest(input, cut, keys);
   }
 }
 
 let unwatchRest = () => {}; // one stalled answer watched at a time: a newer one replaces it
+let attributes: string | undefined; // the terminal's device-attributes answer, once one came whole: it sends the same each time
 
 /** How long the rest of the stalled answer `cut` is at the start of `text`, or 0. It counts only when it ends the answer
- * into a colour, or digits ending device attributes: no key sends that, even with several keys read together. A bare end
- * (ESC \, BEL) or the lone "\" left of an answer cut inside its ST is also a key (Alt+\, Ctrl+G, \), so it passes; the
- * prompt ignores the first two. */
+ * into exactly a colour, or is exactly what the terminal's known device-attributes answer still lacks: no key sends that,
+ * even with several keys read together. A bare end (ESC \, BEL) is also a key (Alt+\, Ctrl+G), so it passes; the prompt
+ * ignores it. */
 function restLength(cut: string, text: string): number {
-  if (cut.startsWith("\x1b[")) return /^[\d;]+c/.exec(text)?.[0].length ?? 0;
-  if (cut.endsWith("\x1b")) return 0;
+  if (cut.startsWith("\x1b[")) {
+    const missing = attributes?.startsWith(cut) ? attributes.slice(cut.length) : "";
+    return missing && text.startsWith(missing) ? missing.length : 0;
+  }
   const found = /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i.exec(text)?.[0];
   const spec = found ? /^\x1b\]11;([^\x07\x1b]*)/.exec(cut + found)?.[1] : undefined;
   return spec && /^(?:rgba?:[0-9a-f]{1,4}(?:\/[0-9a-f]{1,4}){2,3}|#(?:[0-9a-f]{3})+)$/i.test(spec) ? found!.length : 0; // exactly a colour
