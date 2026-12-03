@@ -25,6 +25,7 @@ var CONFIG_FILE = join(CONFIG_DIR, "config.json");
 var CLAUDE_HOME = join(CONFIG_DIR, "claude_home");
 var HISTORY_FILE = join(CONFIG_DIR, "history");
 var CLAUDE_CLI_SETTINGS = join(HOME, ".claude", "settings.json");
+var CLAUDE_CLI_CONFIG = join(HOME, ".claude.json");
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 var MODEL_ALIASES = {
   opus: "claude-opus-5-5",
@@ -93,7 +94,8 @@ function defaultConfig() {
     reuse_claude_cli_config: true,
     claude_settings_path: CLAUDE_CLI_SETTINGS,
     claude_home: CLAUDE_HOME,
-    max_budget_per_run_usd: null
+    max_budget_per_run_usd: null,
+    theme: null
   };
 }
 function ensureConfigDirs() {
@@ -114,6 +116,9 @@ function promptSuggestionsEnabled(config) {
   const path = config.claude_settings_path;
   if (!config.reuse_claude_cli_config || !path || !existsSync(path)) return true;
   return readJson(path)?.promptSuggestionEnabled !== false;
+}
+function themeName(config) {
+  return config.theme ?? (config.reuse_claude_cli_config ? readJson(CLAUDE_CLI_CONFIG)?.theme : void 0) ?? "dark";
 }
 function getApiKey(explicit) {
   if (explicit?.trim()) return explicit.trim();
@@ -154,6 +159,52 @@ import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
+
+// src/ui/theme.ts
+var DARK = {
+  light: false,
+  claude: "#d77757",
+  shimmer: "#eb9f7f",
+  permission: "#b1b9f9",
+  success: "#4eba65",
+  error: "#ff6b80",
+  warning: "#ffc107",
+  secondary: "#999999",
+  subtle: "#505050",
+  bash: "#fd5db1",
+  plan: "#48968c",
+  acceptEdits: "#af87ff",
+  userBg: "#373737",
+  background: "#00cccc"
+  // the footer's background-task count
+};
+var LIGHT = {
+  light: true,
+  claude: "#d77757",
+  shimmer: "#f59575",
+  permission: "#5769f7",
+  success: "#2c7a39",
+  error: "#ab2b3f",
+  warning: "#966c1e",
+  secondary: "#666666",
+  subtle: "#afafaf",
+  bash: "#ff0087",
+  plan: "#006666",
+  acceptEdits: "#8700ff",
+  userBg: "#f0f0f0",
+  background: "#009999"
+};
+var theme = { ...DARK };
+function setTheme(light) {
+  Object.assign(theme, light ? LIGHT : DARK);
+}
+function isLight(name, colorfgbg = process.env.COLORFGBG) {
+  if (name !== "auto") return Boolean(name?.startsWith("light"));
+  const bg2 = Number(colorfgbg?.split(";").at(-1) || NaN);
+  return Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8;
+}
+
+// src/render.ts
 var markdownRenderers = /* @__PURE__ */ new Map();
 function markdown(text2, width = process.stdout.columns || 80) {
   let marked = markdownRenderers.get(width);
@@ -169,7 +220,7 @@ function markdown(text2, width = process.stdout.columns || 80) {
           heading: chalk.bold,
           firstHeading: chalk.bold.underline,
           code: chalk.reset,
-          codespan: chalk.hex("#b1b9f9"),
+          codespan: chalk.hex(theme.permission),
           link: chalk.blue,
           href: chalk.blue.underline
         },
@@ -278,7 +329,9 @@ function bg(colour) {
 var ADDED = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
 var ADDED_256 = { row: 22, word: 28, mark: [80, 200, 80] };
 var REMOVED = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
-var CODE_TEXT = [248, 248, 242];
+var ADDED_LIGHT = { row: [220, 255, 220], word: [178, 255, 178], mark: [36, 138, 61] };
+var REMOVED_LIGHT = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 34, 46] };
+var CODE_TEXT = () => theme.light ? [51, 51, 51] : [248, 248, 242];
 var HUNK_BREAK = chalk.dim("...");
 function diffRows(hunks, width, language = null) {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
@@ -306,10 +359,11 @@ function diffRows(hunks, width, language = null) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(...row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
+        lines.push(...row(theme.light ? REMOVED_LIGHT : REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
+        if (theme.light) lines.push(...row(ADDED_LIGHT, newLine++, "+", body, words.get(k) ?? [], CODE_COLOURS_LIGHT));
+        else lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
       } else if (line[0] === " ") {
         const n2 = newLine++;
         lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code2}`));
@@ -366,7 +420,7 @@ function previewRows(path, content, width) {
 function paint(pieces, words, word) {
   let at2 = 0;
   return pieces.map(([text2, colour]) => {
-    const ink = fg(colour ?? CODE_TEXT);
+    const ink = fg(colour ?? CODE_TEXT());
     const cuts = [.../* @__PURE__ */ new Set([0, text2.length, ...words.flat().map((x) => x - at2).filter((x) => x > 0 && x < text2.length)])].sort((x, y) => x - y);
     const painted = cuts.slice(1).map((end, c) => {
       const part = ink(text2.slice(cuts[c], end));
@@ -449,6 +503,27 @@ var ADDED_CODE_256 = new Map([
   ["comment", 250],
   ["meta", 250]
 ]);
+var CODE_COLOURS_LIGHT = /* @__PURE__ */ new Map([
+  ["keyword", [167, 29, 93]],
+  ["operator", [167, 29, 93]],
+  ["_storage", [167, 29, 93]],
+  ["built_in", [0, 134, 179]],
+  ["type", [0, 134, 179]],
+  ["literal", [0, 134, 179]],
+  ["number", [0, 134, 179]],
+  ["symbol", [0, 134, 179]],
+  ["params", [0, 134, 179]],
+  ["attr", [0, 134, 179]],
+  ["attribute", [0, 134, 179]],
+  ["variable", [0, 134, 179]],
+  ["property", [0, 134, 179]],
+  ["string", [24, 54, 145]],
+  ["regexp", [24, 54, 145]],
+  ["title", [121, 93, 163]],
+  ["title.class", null],
+  ["comment", [150, 152, 150]],
+  ["meta", [150, 152, 150]]
+]);
 var STORAGE = /* @__PURE__ */ new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
 var BY_NAME = /* @__PURE__ */ new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
 function codeLanguage(path, content = "") {
@@ -470,7 +545,7 @@ function sniff(head) {
 function highlightLine(line, language) {
   return codeSegments(line, language).map(([text2, colour]) => colour ? fg(colour)(text2) : text2).join("");
 }
-function codeSegments(line, language, colours = CODE_COLOURS) {
+function codeSegments(line, language, colours = theme.light ? CODE_COLOURS_LIGHT : CODE_COLOURS) {
   let root;
   try {
     if (language) root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;
@@ -484,7 +559,8 @@ function codeSegments(line, language, colours = CODE_COLOURS) {
       if (typeof child !== "string") walk(child, scope);
       else {
         const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
-        pieces.push([child, key && (colours.get(key) ?? colours.get(key.split(".")[0])) || void 0]);
+        const colour = key ? colours.has(key) ? colours.get(key) : colours.get(key.split(".")[0]) : void 0;
+        pieces.push([child, colour ?? void 0]);
       }
     }
   };
@@ -1624,9 +1700,9 @@ var PERMISSION_CHOICES = [
 ];
 var MODE_LABELS = {
   default: [void 0, "ask before tools"],
-  acceptEdits: ["#af87ff", "\u23F5\u23F5 accept edits on"],
-  plan: ["#48968c", "\u23F8 plan mode on"],
-  bypassPermissions: ["#ff6b80", "\u23F5\u23F5 bypass permissions on"]
+  acceptEdits: ["acceptEdits", "\u23F5\u23F5 accept edits on"],
+  plan: ["plan", "\u23F8 plan mode on"],
+  bypassPermissions: ["error", "\u23F5\u23F5 bypass permissions on"]
 };
 var EXAMPLE_PROMPTS = [
   "fix the failing tests",
@@ -2012,26 +2088,6 @@ import { useState as useState2 } from "react";
 // src/ui/ItemView.tsx
 import chalk7 from "chalk";
 import { Box, Text, useAnimation, useWindowSize } from "ink";
-
-// src/ui/theme.ts
-var theme = {
-  claude: "#d77757",
-  shimmer: "#eb9f7f",
-  permission: "#b1b9f9",
-  success: "#4eba65",
-  error: "#ff6b80",
-  warning: "#ffc107",
-  secondary: "#999999",
-  subtle: "#505050",
-  bash: "#fd5db1",
-  plan: "#48968c",
-  acceptEdits: "#af87ff",
-  userBg: "#373737",
-  background: "#00cccc"
-  // the footer's background-task count
-};
-
-// src/ui/ItemView.tsx
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 var SEARCH = /* @__PURE__ */ new Set(["find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"]);
 var READ = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "wc", "stat", "file", "strings", "jq", "awk", "cut", "sort", "uniq", "tr"]);
@@ -3472,7 +3528,7 @@ function Footer(p) {
       /* @__PURE__ */ jsx6(Text6, { color: c, dimColor: true, children: text2 })
     ] }, c)) }),
     p.hint ? /* @__PURE__ */ jsx6(Text6, { color: theme.warning, children: p.hint }) : /* @__PURE__ */ jsxs6(Text6, { wrap: "truncate-end", children: [
-      /* @__PURE__ */ jsx6(Text6, { color: color ?? theme.secondary, children: label }),
+      /* @__PURE__ */ jsx6(Text6, { color: color ? theme[color] : theme.secondary, children: label }),
       p.count ? /* @__PURE__ */ jsxs6(Fragment4, { children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: " \xB7 " }),
         /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: p.count }),
@@ -3588,6 +3644,7 @@ var filterList = (value) => value ? value.split(",").map((s) => s.trim()).filter
 function sessionConfig(f) {
   if (f.effort && !EFFORTS.includes(f.effort)) throw new UsageError(`--effort: choose from ${EFFORTS.join(", ")}.`);
   const config = loadConfig();
+  setTheme(isLight(themeName(config)));
   if (f.effort) config.effort = f.effort;
   if (f["add-dir"]?.length) config.add_dirs = f["add-dir"];
   const allowed = [...f["allowed-tools"] ?? [], ...f.allowedTools ?? []];

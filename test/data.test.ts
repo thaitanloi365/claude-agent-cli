@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig } from "../src/config.ts";
+import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
+import { isLight } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
@@ -54,6 +55,23 @@ describe("config", () => {
     writeFileSync(path, JSON.stringify({ promptSuggestionEnabled: false }));
     expect(promptSuggestionsEnabled(config)).toBe(false);
     expect(promptSuggestionsEnabled({ ...config, reuse_claude_cli_config: false })).toBe(true);
+  });
+});
+
+describe("theme", () => {
+  test("cagent's own setting, else Claude Code's /theme, else dark; auto reads COLORFGBG", () => {
+    expect(themeName(defaultConfig())).toBe("dark");
+    writeFileSync(CLAUDE_CLI_CONFIG, JSON.stringify({ theme: "light-daltonized" }));
+    try {
+      expect(themeName(defaultConfig())).toBe("light-daltonized");
+      expect(themeName({ ...defaultConfig(), reuse_claude_cli_config: false })).toBe("dark");
+      expect(themeName({ ...defaultConfig(), theme: "dark-ansi" })).toBe("dark-ansi");
+    } finally {
+      writeFileSync(CLAUDE_CLI_CONFIG, "{}");
+    }
+    expect(["dark", "light", "light-ansi", "dark-daltonized", null].map((name) => isLight(name, "15;7"))).toEqual([false, true, true, false, false]);
+    // auto: background 0 to 6 and 8 are dark, 7 and 9 to 15 light; none or nonsense is dark
+    expect(["15;0", "0;8", "0;7", "0;default;15", "0;9", "", undefined, "0;16"].map((bg) => isLight("auto", bg))).toEqual([false, false, true, true, true, false, false, false]);
   });
 });
 

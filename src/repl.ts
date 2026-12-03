@@ -36,11 +36,12 @@ export const PERMISSION_CHOICES: [string, string][] = [
 ];
 
 /** Footer label and colour for each mode, as Claude Code shows them. */
-export const MODE_LABELS: Record<string, [string | undefined, string]> = {
+/** Each mode's label, and its colour as a theme key, so it follows the theme. */
+export const MODE_LABELS: Record<string, ["acceptEdits" | "plan" | "error" | undefined, string]> = {
   default: [undefined, "ask before tools"],
-  acceptEdits: ["#af87ff", "⏵⏵ accept edits on"],
-  plan: ["#48968c", "⏸ plan mode on"],
-  bypassPermissions: ["#ff6b80", "⏵⏵ bypass permissions on"],
+  acceptEdits: ["acceptEdits", "⏵⏵ accept edits on"],
+  plan: ["plan", "⏸ plan mode on"],
+  bypassPermissions: ["error", "⏵⏵ bypass permissions on"],
 };
 
 export const EXAMPLE_PROMPTS = [

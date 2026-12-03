@@ -806,7 +806,7 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
         <Text color={theme.warning}>{p.hint}</Text>
       ) : (
         <Text wrap="truncate-end">
-          <Text color={color ?? theme.secondary}>{label}</Text>
+          <Text color={color ? theme[color] : theme.secondary}>{label}</Text>
           {p.count ? (
             <>
               <Text color={theme.secondary}> · </Text>

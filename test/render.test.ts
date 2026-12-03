@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import chalk from "chalk";
 import { codeLanguage, diffRows, highlightLine, HUNK_BREAK, patchOf, previewRows, shownPath, toolPreview } from "../src/render.ts";
+import { setTheme } from "../src/ui/theme.ts";
 
 describe("highlightLine", () => {
   test("colours code as Claude Code's dark theme does, declarations apart from other keywords", () => {
@@ -16,6 +17,32 @@ describe("highlightLine", () => {
       expect(line).toContain("\x1b[38;2;117;113;94m// hi"); // a comment
       expect(line).toContain("const\x1b[39m x = "); // the rest keeps the terminal's colour
     } finally {
+      chalk.level = level;
+    }
+  });
+
+  test("the light theme has Claude Code's light colours for code and diff rows", () => {
+    const level = chalk.level;
+    chalk.level = 3;
+    setTheme(true);
+    try {
+      const line = highlightLine('export class Box { name = "a"; } // hi', "ts");
+      expect(line).toContain("\x1b[38;2;167;29;93mexport"); // a keyword
+      expect(line).toContain("\x1b[38;2;167;29;93mclass"); // declarations too, unlike dark
+      expect(line).toContain("\x1b[38;2;24;54;145m\"a\""); // a string
+      expect(line).toContain("\x1b[38;2;150;152;150m// hi"); // a comment
+      expect(line).not.toContain("Box\x1b"); // a class name stays plain, where dark colours it as a title
+      const hunk = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-let sum = 0;", "+let sum = 10;"] }];
+      const [minus, plus] = diffRows(hunk, 30, "ts").lines as [string, string];
+      expect(minus).toContain("\x1b[48;2;255;220;220m\x1b[38;2;207;34;46m 1 -");
+      expect(minus).toContain("\x1b[38;2;51;51;51mlet sum = "); // a removed line in the light theme's dark grey
+      expect(minus).toContain("\x1b[48;2;255;199;199m\x1b[38;2;51;51;51m0"); // the changed word
+      expect(plus).toContain("\x1b[48;2;220;255;220m\x1b[38;2;36;138;61m 1 +");
+      expect(plus).toContain("\x1b[48;2;178;255;178m\x1b[38;2;0;134;179m10");
+      chalk.level = 2; // no special 256 picks in light: the green row converts as any colour does
+      expect(diffRows(hunk, 30, "ts").lines[1]).toContain("\x1b[48;5;194m");
+    } finally {
+      setTheme(false);
       chalk.level = level;
     }
   });

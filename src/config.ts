@@ -11,6 +11,8 @@ export const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 export const CLAUDE_HOME = join(CONFIG_DIR, "claude_home");
 export const HISTORY_FILE = join(CONFIG_DIR, "history");
 export const CLAUDE_CLI_SETTINGS = join(HOME, ".claude", "settings.json");
+/** Claude Code's own global config, where its /theme is saved (not CLAUDE_CONFIG_DIR: cagent points that at its own home). */
+export const CLAUDE_CLI_CONFIG = join(HOME, ".claude.json");
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -84,6 +86,7 @@ export type CagentConfig = {
   claude_settings_path: string | null;
   claude_home: string;
   max_budget_per_run_usd: number | null;
+  theme: string | null; // Claude Code's theme names: dark, light, auto…; null follows Claude Code's own
   // One run's command-line flags; never saved.
   add_dirs?: string[];
   allowed_tools?: string[];
@@ -110,6 +113,7 @@ export function defaultConfig(): CagentConfig {
     claude_settings_path: CLAUDE_CLI_SETTINGS,
     claude_home: CLAUDE_HOME,
     max_budget_per_run_usd: null,
+    theme: null,
   };
 }
 
@@ -135,6 +139,11 @@ export function promptSuggestionsEnabled(config: CagentConfig): boolean {
   const path = config.claude_settings_path;
   if (!config.reuse_claude_cli_config || !path || !existsSync(path)) return true;
   return readJson(path)?.promptSuggestionEnabled !== false;
+}
+
+/** The theme to draw in: cagent's `theme` setting, else Claude Code's own, else dark as in Claude Code. */
+export function themeName(config: CagentConfig): string {
+  return config.theme ?? (config.reuse_claude_cli_config ? readJson(CLAUDE_CLI_CONFIG)?.theme : undefined) ?? "dark";
 }
 
 /** --api-key, then ANTHROPIC_API_KEY (a project .env counts), then the saved config. */

@@ -9,8 +9,8 @@ delete process.env.ANTHROPIC_API_KEY;
 process.env.FORCE_COLOR = "0";
 
 // Refuse to run at all if cagent would still write outside the throwaway home.
-const { CONFIG_DIR, CLAUDE_CLI_SETTINGS } = await import("../src/config.ts");
-for (const path of [CONFIG_DIR, CLAUDE_CLI_SETTINGS]) {
+const { CONFIG_DIR, CLAUDE_CLI_SETTINGS, CLAUDE_CLI_CONFIG } = await import("../src/config.ts");
+for (const path of [CONFIG_DIR, CLAUDE_CLI_SETTINGS, CLAUDE_CLI_CONFIG]) {
   if (!path.startsWith(home)) {
     console.error(`test setup: ${path} is outside the test home ${home}; refusing to run.`);
     process.exit(1);
