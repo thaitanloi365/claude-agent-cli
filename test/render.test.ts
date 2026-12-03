@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import chalk from "chalk";
-import { codeLanguage, diffRows, highlightLine, HUNK_BREAK, patchOf, shownPath, toolPreview } from "../src/render.ts";
+import { codeLanguage, diffRows, highlightLine, HUNK_BREAK, patchOf, previewRows, shownPath, toolPreview } from "../src/render.ts";
 
 describe("highlightLine", () => {
   test("colours code as Claude Code's dark theme does, declarations apart from other keywords", () => {
@@ -70,6 +70,23 @@ describe("diffRows", () => {
       "   +e that will need to wrap across several rows",
       '   + of the diff view here";                    ',
     ]);
+  });
+
+  test("a Write's preview wraps as Claude Code's does, in 10 rows, so a long line leaves room for fewer lines", () => {
+    const long = 'export const message = "a much longer message that will need to wrap across several rows of the preview here";';
+    const content = ["// a", long, ...Array.from({ length: 10 }, (_, i) => `export const c${i + 3} = ${i + 3};`)].join("\n") + "\n";
+    const { rows, total, hidden, hiddenChars } = previewRows("/tmp/a.txt", content, 48);
+    // Claude Code's own rows for this file in a 60-column terminal.
+    expect(rows.map(stripVTControlCharacters)).toEqual([
+      "  1 // a",
+      '  2 export const message = "a much longer messag',
+      "    e that will need to wrap across several rows",
+      '     of the preview here";',
+      ...[3, 4, 5, 6, 7, 8].map((n) => `  ${n} export const c${n} = ${n};`),
+    ]);
+    expect([total, hidden, hiddenChars]).toEqual([12, 4, 0]);
+    const cut = previewRows("/tmp/b.txt", "x".repeat(5000), 48); // one line longer than 10 rows: cut, its unseen part counted
+    expect([cut.rows.length, cut.hidden, Math.round(cut.hiddenChars / 1000)]).toEqual([10, 1, 5]);
   });
 
   test("an edit's snippets become hunks numbered from where they sit in the file", () => {

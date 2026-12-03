@@ -4,7 +4,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
 import { Box, Text, useAnimation, useWindowSize } from "ink";
 import React from "react";
-import { codeLanguage, diffRows, highlightLine, HUNK_BREAK, lineOf, markdown, panel, patchOf, resultPreview, shownPath, toolPreview, type Hunk } from "../render.ts";
+import { codeLanguage, diffRows, HUNK_BREAK, lineOf, markdown, panel, patchOf, previewRows, resultPreview, shownPath, toolPreview, type Hunk } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
 import { TranscriptBuilder, type Item } from "../stream.ts";
 import { duration, type Task } from "../tasks.ts";
@@ -136,8 +136,6 @@ export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-const WRITE_PREVIEW_LINES = 10;
-
 /** "3 lines", the count bold. */
 function Lines({ count }: { count: number }) {
   return (
@@ -148,27 +146,23 @@ function Lines({ count }: { count: number }) {
   );
 }
 
-/** A new file as Claude Code shows it: "Wrote 15 lines to path", its first 10 lines numbered in its colours, then "… +5 lines". */
+/** A new file as Claude Code shows it: "Wrote 15 lines to path", its first lines numbered in its colours and wrapped, at most
+ * 10 rows, then "… +5 lines" (with "(~3 KB)" when a long line was cut). */
 function Written({ path, content }: { path: string; content: string }) {
-  const lines = content.split("\n");
-  if (content.endsWith("\n")) lines.pop();
-  const shown = lines.slice(0, WRITE_PREVIEW_LINES);
-  const language = codeLanguage(path, content);
-  const digits = String(shown.length).length;
+  const { columns } = useWindowSize();
+  const { rows, total, hidden, hiddenChars } = previewRows(path, content, columns - 12);
+  const kb = hiddenChars >= 1000 ? ` (~${Math.max(1, Math.round(hiddenChars / 1000))} KB)` : "";
   return (
     <Box flexDirection="column">
       <Hanging>
-        Wrote <Lines count={lines.length} /> to <Text bold>{shownPath(path)}</Text>
+        Wrote <Lines count={total} /> to <Text bold>{shownPath(path)}</Text>
       </Hanging>
-      {shown.map((line, i) => (
+      {rows.map((row, i) => (
         <Box key={i} paddingLeft={5}>
-          <Text wrap="truncate-end">
-            <Text dimColor>{` ${String(i + 1).padStart(digits)} `}</Text>
-            {language ? highlightLine(line, language) : line}
-          </Text>
+          <Text wrap="truncate-end">{row}</Text>
         </Box>
       ))}
-      {lines.length > shown.length ? <Text color={theme.secondary}>{`     … +${lines.length - shown.length} lines`}</Text> : null}
+      {hidden > 0 ? <Text color={theme.secondary}>{`     … +${plural(hidden, "line")}${kb}`}</Text> : null}
     </Box>
   );
 }

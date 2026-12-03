@@ -255,7 +255,7 @@ function diffRows(hunks, width, language = null) {
   const number = (n2) => ` ${String(n2).padStart(digits)} `;
   const blank = " ".repeat(digits + 2);
   const room = Math.max(1, width - digits - 3);
-  const wrap = (code) => wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
+  const wrap = (code) => wrapCode(code, room);
   const row = (colours, n2, sign, body, words) => {
     const pieces = colours === ADDED ? codeSegments(body, language) : [[body, void 0]];
     return wrap(paint(pieces, words, colours.word)).map(
@@ -286,6 +286,32 @@ function diffRows(hunks, width, language = null) {
     }
   }
   return { lines, added, removed };
+}
+function wrapCode(code, room) {
+  return wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
+}
+var WRITE_PREVIEW_ROWS = 10;
+function previewRows(path, content, width) {
+  const lines = content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
+  const first = lines.slice(0, WRITE_PREVIEW_ROWS);
+  const digits = String(first.length).length;
+  const language = codeLanguage(path, content);
+  const rows = [];
+  let [whole, seen, hiddenChars] = [0, 0, 0];
+  for (const [i, line] of first.entries()) {
+    const left2 = WRITE_PREVIEW_ROWS - rows.length;
+    if (!left2) break;
+    const wrapped = wrapCode(language ? highlightLine(line, language) : line, Math.max(1, width - digits - 2));
+    rows.push(...wrapped.slice(0, left2).map((code, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
+    if (wrapped.length > left2) {
+      hiddenChars = content.length - seen - Math.floor(line.length * left2 / wrapped.length);
+      break;
+    }
+    whole++;
+    seen += line.length + 1;
+  }
+  return { rows, total: lines.length, hidden: lines.length - whole, hiddenChars };
 }
 function paint(pieces, words, word) {
   let at2 = 0;
@@ -1950,7 +1976,6 @@ function Hanging({ children, color, dim }) {
 function plural(count, word) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
-var WRITE_PREVIEW_LINES = 10;
 function Lines({ count }) {
   return /* @__PURE__ */ jsxs(Fragment, { children: [
     /* @__PURE__ */ jsx(Text, { bold: true, children: count }),
@@ -1958,23 +1983,18 @@ function Lines({ count }) {
   ] });
 }
 function Written({ path, content }) {
-  const lines = content.split("\n");
-  if (content.endsWith("\n")) lines.pop();
-  const shown = lines.slice(0, WRITE_PREVIEW_LINES);
-  const language = codeLanguage(path, content);
-  const digits = String(shown.length).length;
+  const { columns } = useWindowSize();
+  const { rows, total, hidden, hiddenChars } = previewRows(path, content, columns - 12);
+  const kb = hiddenChars >= 1e3 ? ` (~${Math.max(1, Math.round(hiddenChars / 1e3))} KB)` : "";
   return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
     /* @__PURE__ */ jsxs(Hanging, { children: [
       "Wrote ",
-      /* @__PURE__ */ jsx(Lines, { count: lines.length }),
+      /* @__PURE__ */ jsx(Lines, { count: total }),
       " to ",
       /* @__PURE__ */ jsx(Text, { bold: true, children: shownPath(path) })
     ] }),
-    shown.map((line, i) => /* @__PURE__ */ jsx(Box, { paddingLeft: 5, children: /* @__PURE__ */ jsxs(Text, { wrap: "truncate-end", children: [
-      /* @__PURE__ */ jsx(Text, { dimColor: true, children: ` ${String(i + 1).padStart(digits)} ` }),
-      language ? highlightLine(line, language) : line
-    ] }) }, i)),
-    lines.length > shown.length ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: `     \u2026 +${lines.length - shown.length} lines` }) : null
+    rows.map((row, i) => /* @__PURE__ */ jsx(Box, { paddingLeft: 5, children: /* @__PURE__ */ jsx(Text, { wrap: "truncate-end", children: row }) }, i)),
+    hidden > 0 ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: `     \u2026 +${plural(hidden, "line")}${kb}` }) : null
   ] });
 }
 function Patched({ hunks, language }) {

@@ -157,7 +157,7 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
   const number = (n: number) => ` ${String(n).padStart(digits)} `;
   const blank = " ".repeat(digits + 2);
   const room = Math.max(1, width - digits - 3); // the code's columns: the row less its number and sign
-  const wrap = (code: string) => wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n"); // mid-word, as Claude Code
+  const wrap = (code: string) => wrapCode(code, room);
   const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][]) => {
     const pieces: [string, Rgb | undefined][] = colours === ADDED ? codeSegments(body, language) : [[body, undefined]];
     return wrap(paint(pieces, words, colours.word)).map((code, i) =>
@@ -188,6 +188,39 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
     }
   }
   return { lines, added, removed };
+}
+
+/** Code broken into rows `room` columns wide, mid-word as Claude Code breaks it, its colours carried across. */
+function wrapCode(code: string, room: number): string[] {
+  return wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
+}
+
+const WRITE_PREVIEW_ROWS = 10;
+
+/** A new file's first lines as Claude Code previews them: numbered, in its code's colours, wrapped to `width`, at most 10 rows,
+ * so long lines leave room for fewer. Also its line count, how many lines did not fit whole, and the characters left unseen
+ * when the rows ran out inside a line. */
+export function previewRows(path: string, content: string, width: number): { rows: string[]; total: number; hidden: number; hiddenChars: number } {
+  const lines = content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
+  const first = lines.slice(0, WRITE_PREVIEW_ROWS);
+  const digits = String(first.length).length;
+  const language = codeLanguage(path, content);
+  const rows: string[] = [];
+  let [whole, seen, hiddenChars] = [0, 0, 0];
+  for (const [i, line] of first.entries()) {
+    const left = WRITE_PREVIEW_ROWS - rows.length;
+    if (!left) break;
+    const wrapped = wrapCode(language ? highlightLine(line, language) : line, Math.max(1, width - digits - 2));
+    rows.push(...wrapped.slice(0, left).map((code, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
+    if (wrapped.length > left) {
+      hiddenChars = content.length - seen - Math.floor((line.length * left) / wrapped.length);
+      break;
+    }
+    whole++;
+    seen += line.length + 1;
+  }
+  return { rows, total: lines.length, hidden: lines.length - whole, hiddenChars };
 }
 
 /** Code pieces in their colours (plain ones in CODE_TEXT), on a brighter background where they fall in a changed word. */
