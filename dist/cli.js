@@ -279,6 +279,7 @@ function backgroundOf(spec) {
 var QUERY = "\x1B]11;?\x07";
 var ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
 var ATTRIBUTES = /\x1b\[\?[\d;]*c/;
+var UNFINISHED = /\x1b(?:\]1?1?(?:;[^\x07\x1b]*\x1b?)?|\[\?[\d;]*)$/;
 function tmuxControlMode(env = process.env, ask = () => spawnSync("tmux", ["display-message", "-p", "#{client_control_mode}"], { encoding: "utf8", timeout: 2e3 })) {
   if (!env.TMUX) return false;
   const term = env.TERM ?? "";
@@ -327,12 +328,13 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     }
     output.write(`${QUERY}\x1B[c`);
     await until(() => ATTRIBUTES.test(reply), timeoutMs);
+    if (UNFINISHED.test(reply)) await until(() => !UNFINISHED.test(reply), timeoutMs);
     return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
   } finally {
     input.off("data", onData);
     input.setRawMode(wasRaw);
     input.pause();
-    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "");
+    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, "");
     if (keys) input.unshift(Buffer.from(keys, "latin1"));
   }
 }

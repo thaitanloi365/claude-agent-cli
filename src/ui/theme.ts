@@ -131,6 +131,8 @@ export function backgroundOf(spec: string): "light" | "dark" | undefined {
 const QUERY = "\x1b]11;?\x07";
 const ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
 const ATTRIBUTES = /\x1b\[\?[\d;]*c/; // the device-attributes answer
+/** Either answer cut off at the end of what was read: "ESC ]11;rgb:ff", "ESC ]11;…ESC", "ESC [?62;". */
+const UNFINISHED = /\x1b(?:\]1?1?(?:;[^\x07\x1b]*\x1b?)?|\[\?[\d;]*)$/;
 
 /** Whether tmux runs as iTerm2's integration (tmux -CC), where passthrough doesn't reach iTerm2. Claude Code's own test: its
  * environment, else (no TERM_PROGRAM to go by) tmux's word for it. */
@@ -193,13 +195,16 @@ export async function terminalBackground(input = process.stdin, output = process
     }
     output.write(`${QUERY}\x1b[c`);
     await until(() => ATTRIBUTES.test(reply), timeoutMs);
+    // The limit cut an answer off: wait once more for its end, so neither half reaches the prompt as typed text.
+    if (UNFINISHED.test(reply)) await until(() => !UNFINISHED.test(reply), timeoutMs);
     return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
   } finally {
     input.off("data", onData);
     input.setRawMode(wasRaw);
     input.pause();
-    // Keys typed while asking go back to the front of stdin for Ink to read, as in Claude Code; only the answers are taken.
-    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "");
+    // Keys typed while asking go back to the front of stdin for Ink to read, as in Claude Code; only the answers are taken,
+    // and an answer still unfinished is dropped. shortcut: a rest of it arriving after that would still reach Ink.
+    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, "");
     if (keys) input.unshift(Buffer.from(keys, "latin1"));
   }
 }

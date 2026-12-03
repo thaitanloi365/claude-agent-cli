@@ -100,10 +100,10 @@ describe("terminal background", () => {
   });
 
   /** A fake terminal: `answer` gives what it sends back for each thing written to it. */
-  const terminal = (answer: (written: string) => string[]) => {
+  const terminal = (answer: (written: string) => string[], gap = 5) => {
     const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { input.isRaw = on; return input; } });
     const written: string[] = [];
-    const output = { isTTY: true, write: (text: string) => (written.push(text), answer(text).forEach((r, i) => setTimeout(() => input.write(r), i * 5)), true) };
+    const output = { isTTY: true, write: (text: string) => (written.push(text), answer(text).forEach((r, i) => setTimeout(() => input.write(r), i * gap)), true) };
     return { input, output, written };
   };
   const ask = async (answer: (written: string) => string[], mux: "tmux" | "screen" | null = null, timeoutMs = 500) => {
@@ -129,6 +129,16 @@ describe("terminal background", () => {
     const { input, output } = terminal(() => ["a", "\x1b]11;rgb:ffff/ffff/ffff\x07", "é", "\x1b[?62;22c"]);
     expect(await terminalBackground(input as any, output as any, 500, null)).toBe("light");
     expect(String(input.read())).toBe("aé");
+    // an answer cut off by the limit: waited for once more, then taken whole; one that never ends is dropped, never typed
+    const slow = async (replies: string[]) => {
+      const t = terminal(() => replies, 50); // 50 ms between pieces, past the 30 ms limit
+      const background = await terminalBackground(t.input as any, t.output as any, 30, null);
+      return { background, keys: String(t.input.read() ?? "") };
+    };
+    expect(await slow(["k\x1b]11;rgb:ffff/ff", "ff/ffff\x07\x1b[?62c"])).toEqual({ background: "light", keys: "k" });
+    expect(await slow(["k\x1b]11;rgb:ffff/ff"])).toEqual({ background: undefined, keys: "k" });
+    expect(await slow(["\x1b]11;rgb:0/0/0\x1b", "\\\x1b[?62c"])).toEqual({ background: "dark", keys: "" }); // cut inside its ST
+    expect(await slow(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"])).toEqual({ background: "dark", keys: "" }); // device attributes never end
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });
