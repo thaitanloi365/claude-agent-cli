@@ -30,7 +30,7 @@ import { discoverAllSkills, renderSkillsTable, syncSkillsToClaudeHome } from "./
 import { TranscriptBuilder, type Item } from "./stream.ts";
 import { BUILTIN_AGENTS, getAgentSpec, loadCustomAgents } from "./subagents.ts";
 import { App, askBridge } from "./ui/App.tsx";
-import { setTheme } from "./ui/theme.ts";
+import { setTheme, terminalBackground } from "./ui/theme.ts";
 import { ItemView } from "./ui/ItemView.tsx";
 import { creditDashboard, recentActivity } from "./usage.ts";
 
@@ -129,6 +129,11 @@ function sessionConfig(f: Flags): CagentConfig {
   return config;
 }
 
+/** For "auto", the terminal's own answer on its background beats COLORFGBG, as in Claude Code; asked before Ink takes stdin. */
+async function askBackground(config: CagentConfig): Promise<void> {
+  if (themeName(config) === "auto") setTheme("auto", process.env.COLORFGBG, await terminalBackground());
+}
+
 function outputFormat(f: Flags): OutputFormat | null {
   const format = f["output-format"];
   if (format && !(OUTPUT_FORMATS as readonly string[]).includes(format)) throw new UsageError(`--output-format: choose from ${OUTPUT_FORMATS.join(", ")}.`);
@@ -223,6 +228,7 @@ async function runRepl(f: Flags, resume: string | null): Promise<void> {
     printError("Authentication Required", error.message, AUTH_HINT);
     process.exit(1);
   }
+  await askBackground(session.config);
   const app = render(<App session={session} bridge={bridge} interactive />, { exitOnCtrlC: false, kittyKeyboard: { mode: "auto" } });
   await app.waitUntilExit();
   session.close();
@@ -251,6 +257,7 @@ async function runOnce(f: Flags, prompt: string, resume: string | null): Promise
       const interactive = Boolean(process.stdin.isTTY);
       const bridge = askBridge();
       const session = new AgentSession({ ...common, ask: interactive ? bridge.ask : null });
+      await askBackground(config);
       let result: any;
       const app = render(
         <App session={session} bridge={bridge} interactive={interactive} once={prompt} showThinking={!f["no-thinking"]} onExit={(r) => (result = r)} />,

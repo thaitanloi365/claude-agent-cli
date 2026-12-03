@@ -268,7 +268,7 @@ cagent config show
 | `cagent config sync-claude` | Re-read the model and effort from `~/.claude/settings.json` |
 | `cagent auth logout` | Remove the saved API key |
 
-Settings live in `~/.claude-agent-cli/config.json`. Colours follow Claude Code's theme (its `/theme`): dark, light, or `auto`, which reads the terminal's `COLORFGBG`. Set `"theme"` in the config to pick one for cagent alone.
+Settings live in `~/.claude-agent-cli/config.json`. Colours follow Claude Code's theme (its `/theme`): dark, light (and their colour-blind and ANSI-only kinds), or `auto`, which asks the terminal for its background, else reads `COLORFGBG`. Set `"theme"` in the config to pick one for cagent alone.
 
 ---
 

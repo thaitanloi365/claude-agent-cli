@@ -258,12 +258,45 @@ var LIGHT_ANSI = {
   background: "cyan"
 };
 var theme = { ...DARK };
-function setTheme(name, colorfgbg = process.env.COLORFGBG) {
+function setTheme(name, colorfgbg = process.env.COLORFGBG, background) {
   const bg2 = Number(colorfgbg?.split(";").at(-1) || NaN);
-  const light = name === "auto" ? Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8 : Boolean(name?.startsWith("light"));
+  const fromEnv = Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8;
+  const light = name === "auto" ? background ? background === "light" : fromEnv : Boolean(name?.startsWith("light"));
   const kind = name?.endsWith("-daltonized") ? "daltonized" : name?.endsWith("-ansi") ? "ansi" : "";
   const palettes = light ? { daltonized: LIGHT_DALTONIZED, ansi: LIGHT_ANSI, "": LIGHT } : { daltonized: DARK_DALTONIZED, ansi: DARK_ANSI, "": DARK };
   Object.assign(theme, palettes[kind]);
+}
+function backgroundOf(spec) {
+  const rgb = /^rgba?:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})/i.exec(spec)?.slice(1);
+  const hex = /^#((?:[0-9a-f]{3})+)$/i.exec(spec)?.[1];
+  const size = (hex?.length ?? 0) / 3;
+  const parts = rgb ?? (hex ? [hex.slice(0, size), hex.slice(size, 2 * size), hex.slice(2 * size)] : void 0);
+  if (!parts) return void 0;
+  const [r, g, b] = parts.map((hex2) => parseInt(hex2, 16) / (16 ** hex2.length - 1));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? "light" : "dark";
+}
+function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1e3) {
+  if (!input.isTTY || !output.isTTY) return Promise.resolve(void 0);
+  const wasRaw = input.isRaw;
+  let reply = "";
+  return new Promise((resolve2) => {
+    const done = () => {
+      clearTimeout(timer);
+      input.off("data", onData);
+      input.setRawMode(wasRaw);
+      input.pause();
+      resolve2(backgroundOf(/\x1b\]11;([^\x07\x1b]*)/.exec(reply)?.[1] ?? ""));
+    };
+    const onData = (chunk) => {
+      reply += chunk.toString("latin1");
+      if (/\x1b\[\?[\d;]*c/.test(reply)) done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    input.setRawMode(true);
+    input.on("data", onData);
+    input.resume();
+    output.write("\x1B]11;?\x07\x1B[c");
+  });
 }
 
 // src/render.ts
@@ -3744,6 +3777,9 @@ function sessionConfig(f) {
   if (f["append-system-prompt"]) config.append_system_prompt = f["append-system-prompt"];
   return config;
 }
+async function askBackground(config) {
+  if (themeName(config) === "auto") setTheme("auto", process.env.COLORFGBG, await terminalBackground());
+}
 function outputFormat(f) {
   const format = f["output-format"];
   if (format && !OUTPUT_FORMATS.includes(format)) throw new UsageError(`--output-format: choose from ${OUTPUT_FORMATS.join(", ")}.`);
@@ -3827,6 +3863,7 @@ async function runRepl(f, resume) {
     printError("Authentication Required", error.message, AUTH_HINT);
     process.exit(1);
   }
+  await askBackground(session.config);
   const app = render(/* @__PURE__ */ jsx7(App, { session, bridge, interactive: true }), { exitOnCtrlC: false, kittyKeyboard: { mode: "auto" } });
   await app.waitUntilExit();
   session.close();
@@ -3854,6 +3891,7 @@ async function runOnce(f, prompt, resume) {
       const interactive = Boolean(process.stdin.isTTY);
       const bridge = askBridge();
       const session = new AgentSession({ ...common, ask: interactive ? bridge.ask : null });
+      await askBackground(config);
       let result2;
       const app = render(
         /* @__PURE__ */ jsx7(App, { session, bridge, interactive, once: prompt, showThinking: !f["no-thinking"], onExit: (r) => result2 = r }),

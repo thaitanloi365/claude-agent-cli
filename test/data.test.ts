@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
-import { setTheme, theme } from "../src/ui/theme.ts";
+import { PassThrough } from "node:stream";
+import { backgroundOf, setTheme, terminalBackground, theme } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
@@ -81,9 +82,43 @@ describe("theme", () => {
       expect(backgrounds.map((bg) => drawn("auto", bg))).toEqual(["dark", "dark", "light", "light", "light", "dark", "dark", "dark"]);
       expect([drawn("dark-daltonized"), theme.claude, theme.success]).toEqual(["dark-daltonized", "#ff9933", "#3399ff"]); // Claude Code's colour-blind orange and blue
       expect([drawn("light-ansi"), theme.claude, theme.secondary]).toEqual(["light-ansi", "redBright", "blackBright"]); // the terminal's own colours
+      // auto: the terminal's own answer beats COLORFGBG
+      setTheme("auto", "0;15", "dark");
+      expect(theme.light).toBe(false);
+      setTheme("auto", "15;0", "light");
+      expect(theme.light).toBe(true);
     } finally {
       setTheme("dark");
     }
+  });
+});
+
+describe("terminal background", () => {
+  test("an answer is light when its luminance is over half, as Claude Code cuts it", () => {
+    const answers = ["rgb:ffff/ffff/ffff", "rgb:1e1e/1e1e/1e1e", "rgba:fa/fa/fa/ff", "rgb:0/f/0", "#fdf6e3", "#1e1e1e", "#fff", "nonsense", ""];
+    expect(answers.map(backgroundOf)).toEqual(["light", "dark", "light", "light", "light", "dark", "light", undefined, undefined]);
+  });
+
+  test("asks with OSC 11 and waits for the device attributes that follow, so no answer reaches the prompt late", async () => {
+    const terminal = (replies: string[]) => {
+      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { input.isRaw = on; return input; } });
+      const written: string[] = [];
+      const output = { isTTY: true, write: (text: string) => (written.push(text), replies.forEach((r, i) => setTimeout(() => input.write(r), i * 5)), true) };
+      return { input, output, written };
+    };
+    const ask = async (replies: string[], timeoutMs = 500) => {
+      const { input, output, written } = terminal(replies);
+      const answer = await terminalBackground(input as any, output as any, timeoutMs);
+      expect([written, input.isRaw, input.listenerCount("data")]).toEqual([["\x1b]11;?\x07\x1b[c"], false, 0]); // raw mode and listeners put back
+      return answer;
+    };
+    expect(await ask(["\x1b]11;rgb:ffff/ffff/ffff\x07", "\x1b[?62;22c"])).toBe("light");
+    expect(await ask(["\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?1;2c"])).toBe("dark"); // ST-terminated, one chunk
+    expect(await ask(["\x1b]11;rgb:ff", "ff/ffff/ffff\x07\x1b[?1;2", "c"])).toBe("light"); // split across reads
+    expect(await ask(["\x1b[?1;2;4c"])).toBeUndefined(); // only the device attributes: no OSC 11 here (tmux without a client)
+    expect(await ask([], 20)).toBeUndefined(); // no answer at all: gives up
+    const quiet = { isTTY: false, write: () => expect.unreachable() };
+    expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });
 });
 

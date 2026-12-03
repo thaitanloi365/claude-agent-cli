@@ -104,13 +104,52 @@ const LIGHT_ANSI: typeof DARK = {
 
 export const theme = { ...DARK };
 
-/** Draw in a Claude Code theme: dark, light, dark-daltonized, light-daltonized, dark-ansi, light-ansi.
- * "auto" reads the terminal's background from COLORFGBG, as Claude Code does when the terminal hasn't told it;
- * shortcut: Claude Code also asks the terminal (OSC 11), cagent falls back to dark. */
-export function setTheme(name: string | null | undefined, colorfgbg = process.env.COLORFGBG): void {
+/** Draw in a Claude Code theme: dark, light, dark-daltonized, light-daltonized, dark-ansi, light-ansi. "auto" takes the
+ * terminal's background as it answered terminalBackground, else as COLORFGBG gives it, else dark, as Claude Code does. */
+export function setTheme(name: string | null | undefined, colorfgbg = process.env.COLORFGBG, background?: "light" | "dark"): void {
   const bg = Number(colorfgbg?.split(";").at(-1) || NaN);
-  const light = name === "auto" ? Number.isInteger(bg) && bg > 6 && bg <= 15 && bg !== 8 : Boolean(name?.startsWith("light")); // backgrounds 0 to 6 and 8 are dark
+  const fromEnv = Number.isInteger(bg) && bg > 6 && bg <= 15 && bg !== 8; // backgrounds 0 to 6 and 8 are dark
+  const light = name === "auto" ? (background ? background === "light" : fromEnv) : Boolean(name?.startsWith("light"));
   const kind = name?.endsWith("-daltonized") ? "daltonized" : name?.endsWith("-ansi") ? "ansi" : "";
   const palettes = light ? { daltonized: LIGHT_DALTONIZED, ansi: LIGHT_ANSI, "": LIGHT } : { daltonized: DARK_DALTONIZED, ansi: DARK_ANSI, "": DARK };
   Object.assign(theme, palettes[kind]);
+}
+
+/** Light or dark from a terminal's colour answer ("rgb:ffff/ffff/ffff", "#1e1e1e"), by Claude Code's luminance cut. */
+export function backgroundOf(spec: string): "light" | "dark" | undefined {
+  const rgb = /^rgba?:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})/i.exec(spec)?.slice(1);
+  const hex = /^#((?:[0-9a-f]{3})+)$/i.exec(spec)?.[1];
+  const size = (hex?.length ?? 0) / 3; // #rgb, #rrggbb, … : a third each
+  const parts = rgb ?? (hex ? [hex.slice(0, size), hex.slice(size, 2 * size), hex.slice(2 * size)] : undefined);
+  if (!parts) return undefined;
+  const [r, g, b] = parts.map((hex) => parseInt(hex, 16) / (16 ** hex.length - 1)) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? "light" : "dark";
+}
+
+/** Asks the terminal for its background (OSC 11), as Claude Code does for "auto". A device-attributes query follows it,
+ * which every terminal answers: once that answer is in, any background answer is too, and none can reach the prompt later.
+ * shortcut: inside tmux, Claude Code first tries tmux's passthrough, and asks again when the terminal reports a new theme;
+ * cagent asks once, plainly (tmux answers for itself when it knows the outer terminal's colours). */
+export function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1000): Promise<"light" | "dark" | undefined> {
+  if (!input.isTTY || !output.isTTY) return Promise.resolve(undefined);
+  const wasRaw = input.isRaw;
+  let reply = "";
+  return new Promise<"light" | "dark" | undefined>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      input.off("data", onData);
+      input.setRawMode(wasRaw);
+      input.pause();
+      resolve(backgroundOf(/\x1b\]11;([^\x07\x1b]*)/.exec(reply)?.[1] ?? ""));
+    };
+    const onData = (chunk: Buffer) => {
+      reply += chunk.toString("latin1");
+      if (/\x1b\[\?[\d;]*c/.test(reply)) done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    input.setRawMode(true);
+    input.on("data", onData);
+    input.resume();
+    output.write("\x1b]11;?\x07\x1b[c");
+  });
 }
