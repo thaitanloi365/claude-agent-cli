@@ -4,7 +4,7 @@ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
 import { Box, Text, useAnimation, useWindowSize } from "ink";
 import React from "react";
-import { diffRows, HUNK_BREAK, lineOf, markdown, panel, patchOf, resultPreview, shownPath, toolPreview, type Hunk } from "../render.ts";
+import { codeLanguage, diffRows, highlightLine, HUNK_BREAK, lineOf, markdown, panel, patchOf, resultPreview, shownPath, toolPreview, type Hunk } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
 import { TranscriptBuilder, type Item } from "../stream.ts";
 import { duration, type Task } from "../tasks.ts";
@@ -148,11 +148,12 @@ function Lines({ count }: { count: number }) {
   );
 }
 
-/** A new file as Claude Code shows it: "Wrote 15 lines to path", its first 10 lines numbered, then "… +5 lines". */
+/** A new file as Claude Code shows it: "Wrote 15 lines to path", its first 10 lines numbered in its colours, then "… +5 lines". */
 function Written({ path, content }: { path: string; content: string }) {
   const lines = content.split("\n");
   if (content.endsWith("\n")) lines.pop();
   const shown = lines.slice(0, WRITE_PREVIEW_LINES);
+  const language = codeLanguage(path, content);
   const digits = String(shown.length).length;
   return (
     <Box flexDirection="column">
@@ -163,7 +164,7 @@ function Written({ path, content }: { path: string; content: string }) {
         <Box key={i} paddingLeft={5}>
           <Text wrap="truncate-end">
             <Text dimColor>{` ${String(i + 1).padStart(digits)} `}</Text>
-            {line}
+            {language ? highlightLine(line, language) : line}
           </Text>
         </Box>
       ))}

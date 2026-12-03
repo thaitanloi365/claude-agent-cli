@@ -138,7 +138,8 @@ import chalk2 from "chalk";
 
 // src/render.ts
 import { readFileSync as readFileSync2 } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { createRequire } from "node:module";
+import { basename, extname, isAbsolute, relative, sep } from "node:path";
 import chalk from "chalk";
 import Table from "cli-table3";
 import { structuredPatch } from "diff";
@@ -283,6 +284,66 @@ function editDiff(oldText, newText, limit = Infinity, firstLine = 1, width = (pr
   const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`\u2026 +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
+}
+var hljs;
+var highlighter = () => hljs ??= createRequire(import.meta.url)("highlight.js");
+var CODE_COLOURS = /* @__PURE__ */ new Map([
+  ["keyword", [249, 38, 114]],
+  ["operator", [249, 38, 114]],
+  ["_storage", [102, 217, 239]],
+  ["built_in", [166, 226, 46]],
+  ["type", [166, 226, 46]],
+  ["title", [166, 226, 46]],
+  ["attr", [166, 226, 46]],
+  ["attribute", [166, 226, 46]],
+  ["literal", [190, 132, 255]],
+  ["number", [190, 132, 255]],
+  ["symbol", [190, 132, 255]],
+  ["string", [230, 219, 116]],
+  ["regexp", [230, 219, 116]],
+  ["params", [253, 151, 31]],
+  ["comment", [117, 113, 94]],
+  ["meta", [117, 113, 94]]
+]);
+var STORAGE = /* @__PURE__ */ new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
+var BY_NAME = /* @__PURE__ */ new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
+function codeLanguage(path, content = "") {
+  const known = (id) => {
+    const language = id ? highlighter().getLanguage(id.toLowerCase()) : void 0;
+    return language && language.name !== "Plain text" ? id.toLowerCase() : null;
+  };
+  const name = basename(path);
+  return known(BY_NAME.get(name) ?? BY_NAME.get(name.split(".")[0])) ?? known(extname(path).slice(1)) ?? known(sniff(content.replace(/^\uFEFF/, "")));
+}
+function sniff(head) {
+  if (head.startsWith("<?php")) return "php";
+  if (head.startsWith("<?xml")) return "xml";
+  if (!head.startsWith("#!")) return void 0;
+  const first = head.split("\n", 1)[0];
+  if (first.includes("bash") || first.includes("/sh")) return "bash";
+  return ["python", "ruby", "perl"].find((word) => first.includes(word)) ?? (first.includes("node") ? "javascript" : void 0);
+}
+function highlightLine(line, language) {
+  let root;
+  try {
+    root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;
+  } catch {
+    return line;
+  }
+  const parts = [];
+  const walk = (node, inherited) => {
+    const scope = node.scope ?? inherited;
+    for (const child of node.children) {
+      if (typeof child !== "string") walk(child, scope);
+      else {
+        const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
+        const colour = key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]));
+        parts.push(colour ? chalk.rgb(...colour)(child) : child);
+      }
+    }
+  };
+  walk(root);
+  return parts.join("");
 }
 function lineOf(path, text2) {
   try {
@@ -438,7 +499,7 @@ var asPermissionMode = (mode) => normalizePermissionMode(mode);
 
 // src/skills.ts
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync4, realpathSync, statSync, symlinkSync, lstatSync } from "node:fs";
-import { basename, join as join3 } from "node:path";
+import { basename as basename2, join as join3 } from "node:path";
 import chalk3 from "chalk";
 function getSkillSources() {
   const home = HOME;
@@ -447,7 +508,7 @@ function getSkillSources() {
 var NO_DESCRIPTION = "No description provided";
 var unquote = (value) => value.trim().replace(/^["']+|["']+$/g, "");
 function parseSkillMetadata(skillPath) {
-  let name = basename(skillPath);
+  let name = basename2(skillPath);
   let description = NO_DESCRIPTION;
   try {
     const content = readFileSync4(join3(skillPath, "SKILL.md"), "utf8");
@@ -520,7 +581,7 @@ function discoverAllSkills(projectRoot) {
   };
   for (const dir of getSkillSources()) scan(dir, dir);
   if (projectRoot) {
-    for (const dir of [join3(projectRoot, ".claude", "skills"), join3(projectRoot, ".agents", "skills")]) scan(dir, `project (${basename(dir)})`);
+    for (const dir of [join3(projectRoot, ".claude", "skills"), join3(projectRoot, ".agents", "skills")]) scan(dir, `project (${basename2(dir)})`);
   }
   return skills;
 }
@@ -1317,7 +1378,7 @@ import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState
 import { execFileSync as execFileSync2, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename as basename2, join as join6, relative as relative2 } from "node:path";
+import { basename as basename3, join as join6, relative as relative2 } from "node:path";
 import chalk6 from "chalk";
 var COMMANDS = {
   "/help": ["", "Show commands and shortcuts"],
@@ -1401,7 +1462,7 @@ function matchFiles(files, needle, limit = 15) {
   }
   const candidates = [...dirs, ...files].filter((path) => path.toLowerCase().includes(q));
   const score = (path) => {
-    const name = basename2(path).toLowerCase();
+    const name = basename3(path).toLowerCase();
     return (name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2) * 1e4 + path.length;
   };
   return candidates.sort((a, b) => score(a) - score(b)).slice(0, limit);
@@ -1506,7 +1567,7 @@ function gitLocation(cwd) {
   if (!paths || paths.length !== 3) return "";
   const [top, gitDir, commonDir] = paths;
   const branch = git2("branch", "--show-current")?.trim() || "detached";
-  return gitDir === commonDir ? branch : `${branch} (worktree ${basename2(top)})`;
+  return gitDir === commonDir ? branch : `${branch} (worktree ${basename3(top)})`;
 }
 function limitCountdown(info, now = Date.now() / 1e3) {
   if (!info?.resetsAt) return "";
@@ -1841,6 +1902,7 @@ function Written({ path, content }) {
   const lines = content.split("\n");
   if (content.endsWith("\n")) lines.pop();
   const shown = lines.slice(0, WRITE_PREVIEW_LINES);
+  const language = codeLanguage(path, content);
   const digits = String(shown.length).length;
   return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
     /* @__PURE__ */ jsxs(Hanging, { children: [
@@ -1851,7 +1913,7 @@ function Written({ path, content }) {
     ] }),
     shown.map((line, i) => /* @__PURE__ */ jsx(Box, { paddingLeft: 5, children: /* @__PURE__ */ jsxs(Text, { wrap: "truncate-end", children: [
       /* @__PURE__ */ jsx(Text, { dimColor: true, children: ` ${String(i + 1).padStart(digits)} ` }),
-      line
+      language ? highlightLine(line, language) : line
     ] }) }, i)),
     lines.length > shown.length ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: `     \u2026 +${lines.length - shown.length} lines` }) : null
   ] });

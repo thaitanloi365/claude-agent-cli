@@ -1,10 +1,12 @@
 /** Text renderers shared by the Ink UI and the plain subcommands: markdown, panels, tables, tool lines, diffs. */
 
 import { readFileSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { createRequire } from "node:module";
+import { basename, extname, isAbsolute, relative, sep } from "node:path";
 import chalk, { type ChalkInstance } from "chalk";
 import Table from "cli-table3";
 import { structuredPatch } from "diff";
+import type { HLJSApi } from "highlight.js";
 import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import stringWidth from "string-width";
@@ -184,6 +186,77 @@ export function editDiff(oldText: string, newText: string, limit = Infinity, fir
   const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`… +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
+}
+
+// All of highlight.js's languages, as Claude Code knows most of them; loaded (about 150 ms) the first time code is shown.
+let hljs: HLJSApi | undefined;
+const highlighter = () => (hljs ??= createRequire(import.meta.url)("highlight.js") as HLJSApi);
+
+// Claude Code's dark code colours (Monokai Extended) by highlight.js scope; any other text keeps the terminal's colour, as there.
+const CODE_COLOURS = new Map<string, readonly [number, number, number]>([
+  ["keyword", [249, 38, 114]],
+  ["operator", [249, 38, 114]],
+  ["_storage", [102, 217, 239]],
+  ["built_in", [166, 226, 46]],
+  ["type", [166, 226, 46]],
+  ["title", [166, 226, 46]],
+  ["attr", [166, 226, 46]],
+  ["attribute", [166, 226, 46]],
+  ["literal", [190, 132, 255]],
+  ["number", [190, 132, 255]],
+  ["symbol", [190, 132, 255]],
+  ["string", [230, 219, 116]],
+  ["regexp", [230, 219, 116]],
+  ["params", [253, 151, 31]],
+  ["comment", [117, 113, 94]],
+  ["meta", [117, 113, 94]],
+]);
+/** Keywords that declare something: Claude Code colours them apart from the rest. */
+const STORAGE = new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
+const BY_NAME = new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
+
+/** The highlight.js language Claude Code would pick for a file: by its name, its extension, then its first line; null for plain text. */
+export function codeLanguage(path: string, content = ""): string | null {
+  const known = (id?: string) => {
+    const language = id ? highlighter().getLanguage(id.toLowerCase()) : undefined;
+    return language && language.name !== "Plain text" ? id!.toLowerCase() : null;
+  };
+  const name = basename(path);
+  return known(BY_NAME.get(name) ?? BY_NAME.get(name.split(".")[0]!)) ?? known(extname(path).slice(1)) ?? known(sniff(content.replace(/^\uFEFF/, "")));
+}
+
+/** A language from a file's first line: its #! interpreter, or a PHP or XML opening. */
+function sniff(head: string): string | undefined {
+  if (head.startsWith("<?php")) return "php";
+  if (head.startsWith("<?xml")) return "xml";
+  if (!head.startsWith("#!")) return undefined;
+  const first = head.split("\n", 1)[0]!;
+  if (first.includes("bash") || first.includes("/sh")) return "bash";
+  return ["python", "ruby", "perl"].find((word) => first.includes(word)) ?? (first.includes("node") ? "javascript" : undefined);
+}
+
+/** One line of code in Claude Code's colours. Each line is highlighted on its own, as Claude Code does. */
+export function highlightLine(line: string, language: string): string {
+  let root: any;
+  try {
+    root = (highlighter().highlight(line, { language, ignoreIllegals: true }) as any)._emitter.rootNode; // the token tree; highlight.js only exposes it here
+  } catch {
+    return line;
+  }
+  const parts: string[] = [];
+  const walk = (node: any, inherited?: string) => {
+    const scope: string | undefined = node.scope ?? inherited;
+    for (const child of node.children) {
+      if (typeof child !== "string") walk(child, scope);
+      else {
+        const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
+        const colour = key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]!));
+        parts.push(colour ? chalk.rgb(...colour)(child) : child);
+      }
+    }
+  };
+  walk(root);
+  return parts.join("");
 }
 
 /** The line where text starts in a file, so a diff of an edited snippet shows the file's line numbers; 1 when unknown. */
