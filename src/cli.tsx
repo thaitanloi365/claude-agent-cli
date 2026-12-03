@@ -319,7 +319,7 @@ async function subcommand(name: string, args: string[], f: Flags): Promise<boole
     case "credits":
     case "balance":
     case "usage":
-      console.log(creditDashboard()() + "\n\n" + recentActivity());
+      console.log(creditDashboard(getApiKey(f["api-key"]))() + "\n\n" + recentActivity());
       return true;
     case "auth":
       if (action === "login") {

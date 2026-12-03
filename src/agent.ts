@@ -206,10 +206,12 @@ export type SessionListener = {
   turnEnd(usage: QueryUsage, result: SDKResultMessage): void;
   busy(busy: boolean): void;
   suggestion(text: string): void;
+  /** The session now bills another key (a new saved key). */
+  keyChanged(): void;
   ended(error?: unknown): void;
 };
 
-const quiet: SessionListener = { message() {}, turnEnd() {}, busy() {}, suggestion() {}, ended() {} };
+const quiet: SessionListener = { message() {}, turnEnd() {}, busy() {}, suggestion() {}, keyChanged() {}, ended() {} };
 
 export type SessionInit = {
   config?: CagentConfig;
@@ -351,6 +353,7 @@ export class AgentSession {
       return;
     }
     this.apiKey = key;
+    this.listener.keyChanged();
     try {
       await this.q?.applyFlagSettings({ apiKeyHelper: this.keyHelper });
     } catch (error) {
@@ -400,6 +403,7 @@ export class AgentSession {
     this.sessionSpent = Math.max(this.sessionSpent, running);
     const usage = recordUsage({
       session_id: result.session_id,
+      apiKey: this.apiKey, // the key at the turn's end: a turn that spans a switch counts on the new one
       model: this.model,
       agent: this.agentName,
       prompt: this.turnPrompts.join("\n"),
@@ -575,6 +579,7 @@ export async function runSingleTurn(t: SingleTurn): Promise<SDKResultMessage | u
       result = msg;
       const usage = recordUsage({
         session_id: msg.session_id,
+        apiKey,
         model,
         agent: agentName,
         prompt: t.prompt,

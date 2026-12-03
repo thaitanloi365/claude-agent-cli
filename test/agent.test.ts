@@ -81,7 +81,7 @@ describe("userMessage", () => {
 describe("AgentSession", () => {
   test("records each turn's cost from the CLI's running total", async () => {
     let total = 0;
-    const { s } = session(() => [result({ total_cost_usd: (total += 0.1) })]);
+    const { s } = session(() => [result({ total_cost_usd: (total += 0.1) })], { apiKey: "sk-ant-api03-cccccccccccc-3333" });
     const costs: number[] = [];
     s.listener = { ...s.listener, turnEnd: (usage) => costs.push(usage.cost_usd) };
     await s.start();
@@ -92,6 +92,7 @@ describe("AgentSession", () => {
     expect(costs.map((c) => c.toFixed(2))).toEqual(["0.10", "0.10"]);
     expect(s.sessionSpent).toBeCloseTo(0.2);
     expect(loadLedger().slice(-2).map((r) => r.prompt_preview)).toEqual(["one", "two"]);
+    expect(loadLedger().at(-1)!.key).toBe("sk-ant-a...3333"); // the key that paid, masked
     s.close();
   });
 
@@ -344,12 +345,15 @@ describe("the saved key", () => {
     const sdk = fakeSdk();
     const s = new AgentSession({ config: config(), cwd: "/tmp", query: sdk.query });
     s.keyHelper = devHelper();
+    let changes = 0;
+    s.listener = { ...s.listener, keyChanged: () => changes++ };
     await s.start();
     try {
       const fake = sdk.instances[0]!;
       save("sk-b");
       await s.savedKeyChanged();
       expect(fake.applyFlagSettings).toHaveBeenCalledTimes(1);
+      expect([s.apiKey, changes]).toEqual(["sk-b", 1]); // the footer reads its spend for the new key
       expect(fake.applyFlagSettings).toHaveBeenCalledWith({ apiKeyHelper: devHelper() });
       await s.savedKeyChanged();
       save("");
@@ -357,6 +361,7 @@ describe("the saved key", () => {
       rmSync(CONFIG_FILE, { force: true });
       await s.savedKeyChanged();
       expect(fake.applyFlagSettings).toHaveBeenCalledTimes(1);
+      expect(changes).toBe(1);
     } finally {
       s.close();
     }

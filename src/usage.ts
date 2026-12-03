@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import chalk from "chalk";
-import { CONFIG_DIR, ensureConfigDirs } from "./config.ts";
+import { CONFIG_DIR, ensureConfigDirs, maskApiKey } from "./config.ts";
 import { panel, shortDate, table } from "./render.ts";
 
 export const USAGE_FILE = join(CONFIG_DIR, "usage.json");
@@ -22,6 +22,8 @@ export type QueryUsage = {
   cache_read_tokens: number;
   cache_creation_tokens: number;
   cost_usd: number;
+  /** The key that paid, masked as maskApiKey shows it; records written before keys were noted have none. */
+  key?: string;
 };
 
 /** Local time without a zone, as Python's datetime.now().isoformat() wrote it, so month filters match. */
@@ -48,9 +50,9 @@ export function preview(prompt: string): string {
   return text.length > 60 ? text.slice(0, 57) + "..." : text;
 }
 
-export function recordUsage(entry: Omit<QueryUsage, "timestamp" | "prompt_preview"> & { prompt: string }): QueryUsage {
-  const { prompt, ...rest } = entry;
-  const usage: QueryUsage = { timestamp: localIso(), prompt_preview: preview(prompt), ...rest };
+export function recordUsage(entry: Omit<QueryUsage, "timestamp" | "prompt_preview" | "key"> & { prompt: string; apiKey?: string | null }): QueryUsage {
+  const { prompt, apiKey, ...rest } = entry;
+  const usage: QueryUsage = { timestamp: localIso(), prompt_preview: preview(prompt), ...rest, ...(apiKey ? { key: maskApiKey(apiKey) } : {}) };
   saveLedger([...loadLedger(), usage]);
   return usage;
 }
@@ -66,16 +68,18 @@ export function tokensOf(usage: any): Pick<QueryUsage, "input_tokens" | "output_
 }
 
 const sum = (records: QueryUsage[], pick: (r: QueryUsage) => number) => records.reduce((total, r) => total + (pick(r) || 0), 0);
+/** Every record, or with a key only those it paid. */
+const paidBy = (apiKey?: string | null) => (r: QueryUsage) => !apiKey || r.key === maskApiKey(apiKey);
 
 export const getTotalSpent = () => sum(loadLedger(), (r) => r.cost_usd);
 
 /** USD recorded for one session, e.g. to seed the running total on resume. */
 export const getSessionSpent = (sessionId: string) => sum(loadLedger().filter((r) => r.session_id === sessionId), (r) => r.cost_usd);
 
-/** USD spent by cagent since the start of this calendar month. */
-export function getMonthSpent(now = new Date()): number {
+/** USD spent by cagent since the start of this calendar month; with a key, only what it paid. */
+export function getMonthSpent(now = new Date(), apiKey?: string | null): number {
   const month = localIso(now).slice(0, 7);
-  return sum(loadLedger().filter((r) => r.timestamp.startsWith(month)), (r) => r.cost_usd);
+  return sum(loadLedger().filter((r) => r.timestamp.startsWith(month) && paidBy(apiKey)(r)), (r) => r.cost_usd);
 }
 
 export function getTokenTotals() {
@@ -88,13 +92,27 @@ export function getTokenTotals() {
   };
 }
 
+export type KeySpend = { key: string; session: number; month: number };
+
+/** One key's spend: in a session (none: 0) and this month; `key` is the key masked. */
+export function spendOnKey(apiKey: string, sessionId: string | null, now = new Date()): KeySpend {
+  const month = localIso(now).slice(0, 7);
+  const paid = loadLedger().filter(paidBy(apiKey));
+  return {
+    key: maskApiKey(apiKey),
+    session: sessionId ? sum(paid.filter((r) => r.session_id === sessionId), (r) => r.cost_usd) : 0,
+    month: sum(paid.filter((r) => r.timestamp.startsWith(month)), (r) => r.cost_usd),
+  };
+}
+
 const n = (value: number) => value.toLocaleString("en-US");
 
-/** The spend panel with the numbers as of now; the returned function draws it at a width, so a resize can redraw it. */
-export function creditDashboard(): (columns?: number) => string {
+/** The spend panel with the numbers as of now, and the given key's month; the returned function draws it at a width, so a resize can redraw it. */
+export function creditDashboard(apiKey?: string | null): (columns?: number) => string {
   const tokens = getTokenTotals();
   const rows: [string, string][] = [
-    ["This Month:", chalk.bold(`$${getMonthSpent().toFixed(4)} USD`)],
+    ["This Month:", chalk.bold(`$${getMonthSpent().toFixed(4)} USD`) + chalk.dim(" (all keys)")],
+    ...(apiKey ? [["This Key:", chalk.bold(`$${getMonthSpent(new Date(), apiKey).toFixed(4)} USD`) + chalk.dim(` this month (${maskApiKey(apiKey)})`)] as [string, string]] : []),
     ["All Time:", `$${getTotalSpent().toFixed(4)} USD`],
     [
       "Token Usage:",

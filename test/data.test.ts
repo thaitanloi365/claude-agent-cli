@@ -1,6 +1,6 @@
 /** Config, ledger, sessions, skills, MCP and personas: the files cagent shares with the Python version. */
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
@@ -10,7 +10,7 @@ import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../s
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
 import { BUILTIN_AGENTS, getAgentDefinitions, getAgentSpec, loadCustomAgents } from "../src/subagents.ts";
-import { getMonthSpent, getTotalSpent, loadLedger, localIso, recordUsage, USAGE_FILE } from "../src/usage.ts";
+import { getMonthSpent, getTotalSpent, loadLedger, localIso, recordUsage, spendOnKey, USAGE_FILE } from "../src/usage.ts";
 
 const usage = (cost: number) => ({ session_id: "s", model: "m", agent: "coder", prompt: "p", duration_ms: 1, input_tokens: 1, output_tokens: 2, cache_read_tokens: 0, cache_creation_tokens: 0, cost_usd: cost });
 
@@ -133,6 +133,20 @@ describe("usage ledger", () => {
     expect(last.prompt_preview).toBe("x".repeat(57) + "...");
     expect(last.timestamp).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}$/); // local time, no zone, as Python wrote
     expect(localIso(new Date(2026, 0, 2, 3, 4, 5))).toBe("2026-01-02T03:04:05.000");
+  });
+
+  test("notes the key that paid, masked, and sums one key's spend; older records count only in the totals", () => {
+    const [a, b] = ["sk-ant-api03-aaaaaaaaaaaa-1111", "sk-ant-api03-bbbbbbbbbbbb-2222"];
+    writeFileSync(USAGE_FILE, JSON.stringify({ records: [{ ...usage(1), timestamp: localIso(), prompt_preview: "before keys" }] }));
+    recordUsage({ ...usage(0.25), apiKey: a });
+    recordUsage({ ...usage(0.5), session_id: "t", apiKey: b });
+    expect(getMonthSpent()).toBeCloseTo(1.75);
+    expect(getMonthSpent(new Date(), a)).toBeCloseTo(0.25);
+    expect(spendOnKey(b, "t")).toEqual({ key: maskApiKey(b), session: 0.5, month: 0.5 });
+    expect(spendOnKey(b, "s").session).toBe(0);
+    expect(spendOnKey(b, null).session).toBe(0);
+    expect(loadLedger().at(-1)!.key).toBe("sk-ant-a...2222");
+    expect(readFileSync(USAGE_FILE, "utf8")).not.toContain("bbbbbbbbbbbb");
   });
 });
 

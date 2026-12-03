@@ -32,7 +32,7 @@ import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
 import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
 import { BUILTIN_AGENTS } from "../subagents.ts";
 import { duration, taskLabel, Tasks, type Task } from "../tasks.ts";
-import { creditDashboard, getMonthSpent, getTotalSpent, type QueryUsage } from "../usage.ts";
+import { creditDashboard, getTotalSpent, spendOnKey, type KeySpend, type QueryUsage } from "../usage.ts";
 import { PermissionDialog, PickerDialog, TasksDialog } from "./Dialogs.tsx";
 import * as ed from "./editor.ts";
 import { agentTranscript, collapsedAs, ItemView, plural, ToolGroupView, ToolLine, type Entry, type ToolEntry, type ToolGroup } from "./ItemView.tsx";
@@ -123,7 +123,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   const [model, setModel] = useState(session.model);
   const [agent, setAgent] = useState(session.agentName);
   const [branch, setBranch] = useState(() => gitLocation(session.cwd));
-  const [monthSpent, setMonthSpent] = useState(() => getMonthSpent());
+  const [spent, setSpent] = useState(() => keySpend(session));
   const [ctrlCAt, setCtrlCAt] = useState(0);
   const [history, setHistory] = useState(() => loadHistory(HISTORY_FILE));
   const [hadTurn, setHadTurn] = useState(Boolean(session.resume));
@@ -240,7 +240,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     add({ kind: "note", text: costLine(usage, once ? undefined : session.sessionSpent), color: theme.secondary });
     const waiting = tasks.background.filter((t) => t.type === "local_agent" && !t.parentTaskId).length;
     if (waiting) note(`✻ Waiting for ${plural(waiting, "background agent")} to finish`, theme.secondary);
-    setMonthSpent(getMonthSpent());
+    setSpent(keySpend(session));
     setBranch(gitLocation(session.cwd));
     setHadTurn(true);
     refreshTitle();
@@ -284,6 +284,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         }
       },
       suggestion: setSuggestion,
+      keyChanged: () => setSpent(keySpend(session)),
       ended: (error) => {
         builder.endBlocks();
         tasks.reset();
@@ -425,7 +426,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         return true;
       }
       case "/credits":
-        add({ kind: "ansi", render: creditDashboard() });
+        add({ kind: "ansi", render: creditDashboard(session.apiKey) });
         return true;
       case "/cost":
         note(`${chalk.bold("Total spent so far:")} ${chalk.bold.red(`$${getTotalSpent().toFixed(4)}`)}`);
@@ -729,8 +730,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
               mode={mode}
               model={model}
               agent={agent}
-              sessionSpent={session.sessionSpent}
-              monthSpent={monthSpent}
+              spent={spent}
               cwd={session.cwd}
               count={background.length ? taskLabel(background) : ""}
               focused={focused}
@@ -774,8 +774,11 @@ function StatusLine({ text }: { text: string }) {
   );
 }
 
+/** What the footer shows: the session's and this month's spend on the key the session bills now, so a switch shows the new key's. */
+const keySpend = (s: AgentSession) => spendOnKey(s.apiKey, s.activeSessionId ?? s.resume);
+
 /** Claude Code's footer: a status line (model | folder | branch | …), then the mode on its own, so the right side stays empty. */
-function Footer(p: { mode: string; model: string; agent: string; sessionSpent: number; monthSpent: number; cwd: string; count: string; focused: boolean; agents: Task[]; tasks: Tasks; viewing: string | null; branch: string; limit: string; hint: string; width: number }) {
+function Footer(p: { mode: string; model: string; agent: string; spent: KeySpend; cwd: string; count: string; focused: boolean; agents: Task[]; tasks: Tasks; viewing: string | null; branch: string; limit: string; hint: string; width: number }) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [undefined, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
   const parts: [string, string][] = [
@@ -783,7 +786,7 @@ function Footer(p: { mode: string; model: string; agent: string; sessionSpent: n
     [cwd, "blue"],
     [p.branch, "yellow"],
     [p.agent, "magenta"],
-    [`$${p.sessionSpent.toFixed(4)} · month $${p.monthSpent.toFixed(2)}`, "green"],
+    [`key …${p.spent.key.slice(-4)} · $${p.spent.session.toFixed(4)} · month $${p.spent.month.toFixed(2)}`, "green"],
     [p.limit, "gray"],
   ];
   const room = p.width - 4 - label.length;

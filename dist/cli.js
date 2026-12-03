@@ -1036,8 +1036,8 @@ function preview(prompt) {
   return text2.length > 60 ? text2.slice(0, 57) + "..." : text2;
 }
 function recordUsage(entry) {
-  const { prompt, ...rest } = entry;
-  const usage = { timestamp: localIso(), prompt_preview: preview(prompt), ...rest };
+  const { prompt, apiKey, ...rest } = entry;
+  const usage = { timestamp: localIso(), prompt_preview: preview(prompt), ...rest, ...apiKey ? { key: maskApiKey(apiKey) } : {} };
   saveLedger([...loadLedger(), usage]);
   return usage;
 }
@@ -1050,11 +1050,12 @@ function tokensOf(usage) {
   };
 }
 var sum = (records, pick) => records.reduce((total, r) => total + (pick(r) || 0), 0);
+var paidBy = (apiKey) => (r) => !apiKey || r.key === maskApiKey(apiKey);
 var getTotalSpent = () => sum(loadLedger(), (r) => r.cost_usd);
 var getSessionSpent = (sessionId) => sum(loadLedger().filter((r) => r.session_id === sessionId), (r) => r.cost_usd);
-function getMonthSpent(now = /* @__PURE__ */ new Date()) {
+function getMonthSpent(now = /* @__PURE__ */ new Date(), apiKey) {
   const month = localIso(now).slice(0, 7);
-  return sum(loadLedger().filter((r) => r.timestamp.startsWith(month)), (r) => r.cost_usd);
+  return sum(loadLedger().filter((r) => r.timestamp.startsWith(month) && paidBy(apiKey)(r)), (r) => r.cost_usd);
 }
 function getTokenTotals() {
   const records = loadLedger();
@@ -1065,11 +1066,21 @@ function getTokenTotals() {
     cache_creation_tokens: sum(records, (r) => r.cache_creation_tokens)
   };
 }
+function spendOnKey(apiKey, sessionId, now = /* @__PURE__ */ new Date()) {
+  const month = localIso(now).slice(0, 7);
+  const paid = loadLedger().filter(paidBy(apiKey));
+  return {
+    key: maskApiKey(apiKey),
+    session: sessionId ? sum(paid.filter((r) => r.session_id === sessionId), (r) => r.cost_usd) : 0,
+    month: sum(paid.filter((r) => r.timestamp.startsWith(month)), (r) => r.cost_usd)
+  };
+}
 var n = (value) => value.toLocaleString("en-US");
-function creditDashboard() {
+function creditDashboard(apiKey) {
   const tokens = getTokenTotals();
   const rows = [
-    ["This Month:", chalk4.bold(`$${getMonthSpent().toFixed(4)} USD`)],
+    ["This Month:", chalk4.bold(`$${getMonthSpent().toFixed(4)} USD`) + chalk4.dim(" (all keys)")],
+    ...apiKey ? [["This Key:", chalk4.bold(`$${getMonthSpent(/* @__PURE__ */ new Date(), apiKey).toFixed(4)} USD`) + chalk4.dim(` this month (${maskApiKey(apiKey)})`)]] : [],
     ["All Time:", `$${getTotalSpent().toFixed(4)} USD`],
     [
       "Token Usage:",
@@ -1265,6 +1276,7 @@ var quiet = { message() {
 }, turnEnd() {
 }, busy() {
 }, suggestion() {
+}, keyChanged() {
 }, ended() {
 } };
 var AgentSession = class {
@@ -1384,6 +1396,7 @@ var AgentSession = class {
       return;
     }
     this.apiKey = key;
+    this.listener.keyChanged();
     try {
       await this.q?.applyFlagSettings({ apiKeyHelper: this.keyHelper });
     } catch (error) {
@@ -1428,6 +1441,8 @@ var AgentSession = class {
     this.sessionSpent = Math.max(this.sessionSpent, running);
     const usage = recordUsage({
       session_id: result.session_id,
+      apiKey: this.apiKey,
+      // the key at the turn's end: a turn that spans a switch counts on the new one
       model: this.model,
       agent: this.agentName,
       prompt: this.turnPrompts.join("\n"),
@@ -1566,6 +1581,7 @@ async function runSingleTurn(t) {
       result = msg;
       const usage = recordUsage({
         session_id: msg.session_id,
+        apiKey,
         model,
         agent: agentName,
         prompt: t.prompt,
@@ -3058,7 +3074,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const [model, setModel] = useState4(session.model);
   const [agent, setAgent] = useState4(session.agentName);
   const [branch, setBranch] = useState4(() => gitLocation(session.cwd));
-  const [monthSpent, setMonthSpent] = useState4(() => getMonthSpent());
+  const [spent, setSpent] = useState4(() => keySpend(session));
   const [ctrlCAt, setCtrlCAt] = useState4(0);
   const [history, setHistory] = useState4(() => loadHistory(HISTORY_FILE));
   const [hadTurn, setHadTurn] = useState4(Boolean(session.resume));
@@ -3162,7 +3178,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     add({ kind: "note", text: costLine(usage, once ? void 0 : session.sessionSpent), color: theme.secondary });
     const waiting = tasks.background.filter((t) => t.type === "local_agent" && !t.parentTaskId).length;
     if (waiting) note(`\u273B Waiting for ${plural(waiting, "background agent")} to finish`, theme.secondary);
-    setMonthSpent(getMonthSpent());
+    setSpent(keySpend(session));
     setBranch(gitLocation(session.cwd));
     setHadTurn(true);
     refreshTitle();
@@ -3203,6 +3219,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         }
       },
       suggestion: setSuggestion,
+      keyChanged: () => setSpent(keySpend(session)),
       ended: (error) => {
         builder.endBlocks();
         tasks.reset();
@@ -3336,7 +3353,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         return true;
       }
       case "/credits":
-        add({ kind: "ansi", render: creditDashboard() });
+        add({ kind: "ansi", render: creditDashboard(session.apiKey) });
         return true;
       case "/cost":
         note(`${chalk8.bold("Total spent so far:")} ${chalk8.bold.red(`$${getTotalSpent().toFixed(4)}`)}`);
@@ -3597,8 +3614,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           mode,
           model,
           agent,
-          sessionSpent: session.sessionSpent,
-          monthSpent,
+          spent,
           cwd: session.cwd,
           count: background.length ? taskLabel(background) : "",
           focused,
@@ -3632,6 +3648,7 @@ function StatusLine({ text: text2 }) {
     /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: text2 })
   ] });
 }
+var keySpend = (s) => spendOnKey(s.apiKey, s.activeSessionId ?? s.resume);
 function Footer(p) {
   const [color, label] = MODE_LABELS[normalizePermissionMode(p.mode)] ?? [void 0, p.mode];
   const cwd = p.cwd === HOME || p.cwd.startsWith(HOME + "/") ? "~" + p.cwd.slice(HOME.length) : p.cwd;
@@ -3640,7 +3657,7 @@ function Footer(p) {
     [cwd, "blue"],
     [p.branch, "yellow"],
     [p.agent, "magenta"],
-    [`$${p.sessionSpent.toFixed(4)} \xB7 month $${p.monthSpent.toFixed(2)}`, "green"],
+    [`key \u2026${p.spent.key.slice(-4)} \xB7 $${p.spent.session.toFixed(4)} \xB7 month $${p.spent.month.toFixed(2)}`, "green"],
     [p.limit, "gray"]
   ];
   const room = p.width - 4 - label.length;
@@ -3947,7 +3964,7 @@ async function subcommand(name, args, f) {
     case "credits":
     case "balance":
     case "usage":
-      console.log(creditDashboard()() + "\n\n" + recentActivity());
+      console.log(creditDashboard(getApiKey(f["api-key"]))() + "\n\n" + recentActivity());
       return true;
     case "auth":
       if (action === "login") {
