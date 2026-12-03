@@ -253,10 +253,14 @@ var HUNK_BREAK = chalk.dim("...");
 function diffRows(hunks, width, language = null) {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
   const number = (n2) => ` ${String(n2).padStart(digits)} `;
+  const blank = " ".repeat(digits + 2);
+  const room = Math.max(1, width - digits - 3);
+  const wrap = (code) => wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
   const row = (colours, n2, sign, body, words) => {
     const pieces = colours === ADDED ? codeSegments(body, language) : [[body, void 0]];
-    const pad = " ".repeat(Math.max(0, width - stringWidth(number(n2) + sign + body)));
-    return chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)(number(n2) + sign) + paint(pieces, words, colours.word) + pad);
+    return wrap(paint(pieces, words, colours.word)).map(
+      (code, i) => chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)((i ? blank : number(n2)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code))))
+    );
   };
   const lines = [];
   let added = 0;
@@ -270,12 +274,13 @@ function diffRows(hunks, width, language = null) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
+        lines.push(...row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(row(ADDED, newLine++, "+", body, words.get(k) ?? []));
+        lines.push(...row(ADDED, newLine++, "+", body, words.get(k) ?? []));
       } else if (line[0] === " ") {
-        lines.push(chalk.dim(number(newLine++)) + ` ${language ? highlightLine(body, language) : body}`);
+        const n2 = newLine++;
+        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code}`));
         oldLine++;
       }
     }

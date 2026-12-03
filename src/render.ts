@@ -150,15 +150,19 @@ export const HUNK_BREAK = chalk.dim("...");
 
 /** A patch as Claude Code draws it: context with a dim line number and its code's colours; a removed line as plain text on a
  * red row, an added one in its code's colours on a green row, each `width` cells wide with its number and sign brighter, and
- * the words that changed between a removed line and the added line paired with it on a brighter red or green. HUNK_BREAK
- * between hunks. Also the counts. */
+ * the words that changed between a removed line and the added line paired with it on a brighter red or green. A line too
+ * long for the row wraps at the row's last column onto rows with no number. HUNK_BREAK between hunks. Also the counts. */
 export function diffRows(hunks: Hunk[], width: number, language: string | null = null): { lines: string[]; added: number; removed: number } {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
   const number = (n: number) => ` ${String(n).padStart(digits)} `;
+  const blank = " ".repeat(digits + 2);
+  const room = Math.max(1, width - digits - 3); // the code's columns: the row less its number and sign
+  const wrap = (code: string) => wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n"); // mid-word, as Claude Code
   const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][]) => {
     const pieces: [string, Rgb | undefined][] = colours === ADDED ? codeSegments(body, language) : [[body, undefined]];
-    const pad = " ".repeat(Math.max(0, width - stringWidth(number(n) + sign + body)));
-    return chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)(number(n) + sign) + paint(pieces, words, colours.word) + pad);
+    return wrap(paint(pieces, words, colours.word)).map((code, i) =>
+      chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)((i ? blank : number(n)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code)))),
+    );
   };
   const lines: string[] = [];
   let added = 0;
@@ -172,12 +176,13 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
+        lines.push(...row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(row(ADDED, newLine++, "+", body, words.get(k) ?? []));
+        lines.push(...row(ADDED, newLine++, "+", body, words.get(k) ?? []));
       } else if (line[0] === " ") {
-        lines.push(chalk.dim(number(newLine++)) + ` ${language ? highlightLine(body, language) : body}`);
+        const n = newLine++;
+        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i) => chalk.dim(i ? blank : number(n)) + ` ${code}`));
         oldLine++;
       } // "\ No newline at end of file" is not a line of the file
     }

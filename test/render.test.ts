@@ -60,6 +60,18 @@ describe("diffRows", () => {
     }
   });
 
+  test("a line too long for its row wraps at the last column, as Claude Code does: mid-word, the sign again, no number", () => {
+    const long = 'export const message = "a much longer message that will need to wrap across several rows of the diff view here";';
+    const hunk = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [` ${long.slice(0, 50)}`, `+${long}`] }];
+    expect(diffRows(hunk, 48).lines.map(stripVTControlCharacters)).toEqual([
+      ' 1  export const message = "a much longer messag',
+      "    e that",
+      ' 2 +export const message = "a much longer messag',
+      "   +e that will need to wrap across several rows",
+      '   + of the diff view here";                    ',
+    ]);
+  });
+
   test("an edit's snippets become hunks numbered from where they sit in the file", () => {
     expect(patchOf("a\nb\n", "a\nB\n", 7)).toMatchObject([{ oldStart: 7, newStart: 7, lines: [" a", "-b", "+B"] }]);
   });
