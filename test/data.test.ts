@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
 import { PassThrough } from "node:stream";
-import { backgroundOf, setTheme, terminalBackground, theme } from "../src/ui/theme.ts";
+import { backgroundOf, onThemeChange, setTheme, terminalBackground, theme, watchTerminalTheme } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
@@ -119,6 +119,44 @@ describe("terminal background", () => {
     expect(await ask([], 20)).toBeUndefined(); // no answer at all: gives up
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
+  });
+
+  test("a theme report while the UI runs asks again, keeps the answer from Ink, and redraws on a change", async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: true, setRawMode(on: boolean) { input.isRaw = on; return input; } });
+    let background = "rgb:ffff/ffff/ffff";
+    const written: string[] = [];
+    const output = { isTTY: true, write: (text: string) => (written.push(text), text.startsWith("\x1b]11;?") && setTimeout(() => input.write(`\x1b]11;${background}\x07\x1b[?62c`), 5), true) };
+    const ink: string[] = []; // what Ink reads, as Ink reads it
+    const read = () => {
+      for (let chunk; (chunk = input.read()) !== null; ) ink.push(String(chunk));
+    };
+    const tick = () => new Promise((r) => setTimeout(r, 60));
+    let redraws = 0;
+    const off = onThemeChange(() => redraws++);
+    setTheme("auto", "", "dark");
+    const stop = watchTerminalTheme(input as any, output as any);
+    input.on("readable", read);
+    try {
+      input.write("\x1b[?997;2n"); // the terminal went light
+      await tick();
+      expect([theme.light, redraws, written[0], input.listeners("readable")]).toEqual([true, 1, "\x1b[?2031h", [read]]);
+      expect(ink.join("")).toBe("\x1b[?997;2n"); // Ink saw the report (and drops it), never the answer
+      input.write("\x1b[?997;2n"); // reported again, still light: nothing to redraw
+      await tick();
+      expect(redraws).toBe(1);
+      background = "rgb:0000/0000/0000";
+      input.write("\x1b[?997;1n");
+      await tick();
+      expect([theme.light, redraws]).toEqual([false, 2]);
+      input.write("hi");
+      await tick();
+      expect(ink.at(-1)).toBe("hi"); // typing still reaches Ink
+    } finally {
+      stop();
+      off();
+      setTheme("dark");
+    }
+    expect([written.at(-1), input.listenerCount("data")]).toEqual(["\x1b[?2031l", 0]);
   });
 });
 

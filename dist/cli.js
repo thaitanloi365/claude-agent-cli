@@ -298,11 +298,43 @@ function terminalBackground(input = process.stdin, output = process.stdout, time
     output.write("\x1B]11;?\x07\x1B[c");
   });
 }
+var themeListeners = /* @__PURE__ */ new Set();
+function onThemeChange(listener) {
+  themeListeners.add(listener);
+  return () => void themeListeners.delete(listener);
+}
+function watchTerminalTheme(input = process.stdin, output = process.stdout) {
+  if (!input.isTTY || !output.isTTY) return () => {
+  };
+  let asking = false;
+  const onData = async (chunk) => {
+    if (asking || !/\x1b\[\?997;[12]n/.test(String(chunk))) return;
+    asking = true;
+    const ink = input.listeners("readable");
+    for (const listener of ink) input.off("readable", listener);
+    try {
+      const background = await terminalBackground(input, output);
+      const light = theme.light;
+      setTheme("auto", process.env.COLORFGBG, background);
+      if (theme.light !== light) for (const listener of themeListeners) listener();
+    } finally {
+      for (const listener of ink) input.on("readable", listener);
+      asking = false;
+    }
+  };
+  input.on("data", onData);
+  output.write("\x1B[?2031h");
+  return () => {
+    input.off("data", onData);
+    output.write("\x1B[?2031l");
+  };
+}
 
 // src/render.ts
 var markdownRenderers = /* @__PURE__ */ new Map();
 function markdown(text2, width = process.stdout.columns || 80) {
-  let marked = markdownRenderers.get(width);
+  const key = `${width} ${theme.permission}`;
+  let marked = markdownRenderers.get(key);
   if (!marked) {
     marked = new Marked().use(
       markedTerminal(
@@ -322,7 +354,7 @@ function markdown(text2, width = process.stdout.columns || 80) {
         {}
       )
     );
-    markdownRenderers.set(width, marked);
+    markdownRenderers.set(key, marked);
   }
   return marked.parse(text2, { async: false }).replace(/\n+$/, "");
 }
@@ -3045,6 +3077,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     const timer = setTimeout(reprint, 100);
     return () => clearTimeout(timer);
   }, [columns]);
+  useEffect(() => onThemeChange(reprint), []);
   const [title, setTitle] = useState4("cagent");
   const refreshTitle = () => {
     const id = session.activeSessionId ?? session.resume;
@@ -3797,6 +3830,10 @@ function sessionConfig(f) {
 async function askBackground(config) {
   if (themeName(config) === "auto") setTheme("auto", process.env.COLORFGBG, await terminalBackground());
 }
+function watchBackground(config) {
+  return themeName(config) === "auto" ? watchTerminalTheme() : () => {
+  };
+}
 function outputFormat(f) {
   const format = f["output-format"];
   if (format && !OUTPUT_FORMATS.includes(format)) throw new UsageError(`--output-format: choose from ${OUTPUT_FORMATS.join(", ")}.`);
@@ -3882,7 +3919,9 @@ async function runRepl(f, resume) {
   }
   await askBackground(session.config);
   const app = render(/* @__PURE__ */ jsx7(App, { session, bridge, interactive: true }), { exitOnCtrlC: false, kittyKeyboard: { mode: "auto" } });
+  const unwatch = watchBackground(session.config);
   await app.waitUntilExit();
+  unwatch();
   session.close();
   const id = session.activeSessionId ?? session.resume;
   if (id) process.stdout.write(`${chalk9.dim("Resume this session with:")} ${resumeCommand(f, id, session.cwd)}
@@ -3914,7 +3953,10 @@ async function runOnce(f, prompt, resume) {
         /* @__PURE__ */ jsx7(App, { session, bridge, interactive, once: prompt, showThinking: !f["no-thinking"], onExit: (r) => result2 = r }),
         { exitOnCtrlC: false, stdin: interactive ? process.stdin : void 0 }
       );
+      const unwatch = interactive ? watchBackground(config) : () => {
+      };
       await app.waitUntilExit();
+      unwatch();
       process.exit(result2 && !result2.is_error ? 0 : 1);
     }
     const builder = format ? null : new TranscriptBuilder(

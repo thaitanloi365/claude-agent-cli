@@ -39,7 +39,7 @@ import { agentTranscript, collapsedAs, ItemView, plural, ToolGroupView, ToolLine
 import { PromptInput } from "./PromptInput.tsx";
 import type { Option } from "./Select.tsx";
 import { Spinner } from "./Spinner.tsx";
-import { theme } from "./theme.ts";
+import { onThemeChange, theme } from "./theme.ts";
 
 /** Lets the session ask permission questions through whichever App is on screen. */
 export function askBridge() {
@@ -93,6 +93,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     const timer = setTimeout(reprint, 100); // a window drag sends many resizes; reprint once they stop
     return () => clearTimeout(timer);
   }, [columns]);
+  useEffect(() => onThemeChange(reprint), []); // the terminal went light or dark: scrollback is drawn again in the new colours
   // The tab shows the conversation's title, as in Claude Code, not the command that started cagent.
   const [title, setTitle] = useState("cagent");
   const refreshTitle = () => {

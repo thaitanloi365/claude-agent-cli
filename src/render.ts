@@ -15,11 +15,12 @@ import { theme } from "./ui/theme.ts";
 
 export const CLAUDE_ORANGE = "#d77757";
 
-const markdownRenderers = new Map<number, Marked>();
+const markdownRenderers = new Map<string, Marked>();
 
 /** Markdown as ANSI text for a terminal this wide; code blocks get syntax colours. */
 export function markdown(text: string, width = process.stdout.columns || 80): string {
-  let marked = markdownRenderers.get(width);
+  const key = `${width} ${theme.permission}`; // a theme change mid-session needs a renderer with its colour
+  let marked = markdownRenderers.get(key);
   if (!marked) {
     marked = new Marked().use(
       markedTerminal(
@@ -39,7 +40,7 @@ export function markdown(text: string, width = process.stdout.columns || 80): st
         {},
       ) as any,
     );
-    markdownRenderers.set(width, marked);
+    markdownRenderers.set(key, marked);
   }
   return (marked.parse(text, { async: false }) as string).replace(/\n+$/, "");
 }

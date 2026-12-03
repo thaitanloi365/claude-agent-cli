@@ -30,7 +30,7 @@ import { discoverAllSkills, renderSkillsTable, syncSkillsToClaudeHome } from "./
 import { TranscriptBuilder, type Item } from "./stream.ts";
 import { BUILTIN_AGENTS, getAgentSpec, loadCustomAgents } from "./subagents.ts";
 import { App, askBridge } from "./ui/App.tsx";
-import { setTheme, terminalBackground } from "./ui/theme.ts";
+import { setTheme, terminalBackground, watchTerminalTheme } from "./ui/theme.ts";
 import { ItemView } from "./ui/ItemView.tsx";
 import { creditDashboard, recentActivity } from "./usage.ts";
 
@@ -134,6 +134,11 @@ async function askBackground(config: CagentConfig): Promise<void> {
   if (themeName(config) === "auto") setTheme("auto", process.env.COLORFGBG, await terminalBackground());
 }
 
+/** For "auto", follow the terminal's theme changes while the UI runs; returns how to stop. */
+function watchBackground(config: CagentConfig): () => void {
+  return themeName(config) === "auto" ? watchTerminalTheme() : () => {};
+}
+
 function outputFormat(f: Flags): OutputFormat | null {
   const format = f["output-format"];
   if (format && !(OUTPUT_FORMATS as readonly string[]).includes(format)) throw new UsageError(`--output-format: choose from ${OUTPUT_FORMATS.join(", ")}.`);
@@ -230,7 +235,9 @@ async function runRepl(f: Flags, resume: string | null): Promise<void> {
   }
   await askBackground(session.config);
   const app = render(<App session={session} bridge={bridge} interactive />, { exitOnCtrlC: false, kittyKeyboard: { mode: "auto" } });
+  const unwatch = watchBackground(session.config);
   await app.waitUntilExit();
+  unwatch();
   session.close();
   const id = session.activeSessionId ?? session.resume;
   if (id) process.stdout.write(`${chalk.dim("Resume this session with:")} ${resumeCommand(f, id, session.cwd)}\n`);
@@ -263,7 +270,9 @@ async function runOnce(f: Flags, prompt: string, resume: string | null): Promise
         <App session={session} bridge={bridge} interactive={interactive} once={prompt} showThinking={!f["no-thinking"]} onExit={(r) => (result = r)} />,
         { exitOnCtrlC: false, stdin: interactive ? process.stdin : undefined },
       );
+      const unwatch = interactive ? watchBackground(config) : () => {};
       await app.waitUntilExit();
+      unwatch();
       process.exit(result && !result.is_error ? 0 : 1);
     }
     // Piped or -p: plain text, no UI.

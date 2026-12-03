@@ -153,3 +153,41 @@ export function terminalBackground(input = process.stdin, output = process.stdou
     output.write("\x1b]11;?\x07\x1b[c");
   });
 }
+
+const themeListeners = new Set<() => void>();
+
+/** Calls back when the theme changed mid-session; returns how to stop. */
+export function onThemeChange(listener: () => void): () => void {
+  themeListeners.add(listener);
+  return () => void themeListeners.delete(listener);
+}
+
+/** For "auto", as Claude Code does: asks the terminal to report theme changes (mode 2031), and on each report asks for its
+ * background again and switches to it. Ink reads stdin with read(), which also emits "data", so the report is seen here
+ * without taking it from Ink; Ink's listener is held back while asking, or the answer would reach the prompt as typed text.
+ * shortcut: keys typed in the few milliseconds of asking are dropped with the answer. Returns how to stop. */
+export function watchTerminalTheme(input = process.stdin, output = process.stdout): () => void {
+  if (!input.isTTY || !output.isTTY) return () => {};
+  let asking = false;
+  const onData = async (chunk: Buffer | string) => {
+    if (asking || !/\x1b\[\?997;[12]n/.test(String(chunk))) return;
+    asking = true;
+    const ink = input.listeners("readable") as ((...args: unknown[]) => void)[];
+    for (const listener of ink) input.off("readable", listener);
+    try {
+      const background = await terminalBackground(input, output);
+      const light = theme.light;
+      setTheme("auto", process.env.COLORFGBG, background);
+      if (theme.light !== light) for (const listener of themeListeners) listener();
+    } finally {
+      for (const listener of ink) input.on("readable", listener);
+      asking = false;
+    }
+  };
+  input.on("data", onData);
+  output.write("\x1b[?2031h");
+  return () => {
+    input.off("data", onData);
+    output.write("\x1b[?2031l");
+  };
+}
