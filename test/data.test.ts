@@ -141,7 +141,7 @@ describe("terminal background", () => {
     expect(await slow(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"])).toEqual({ background: "dark", keys: "" }); // device attributes never end
   });
 
-  test("the rest of an answer that stalled past both waits is taken out when it comes; typed keys before and after pass", async () => {
+  test("the rest of an answer that stalled past both waits is taken out whenever it comes; typed keys before and after pass", async () => {
     const stalled = async (replies: string[], encoding?: BufferEncoding) => {
       const t = terminal(() => replies, 50);
       const background = await terminalBackground(t.input as any, t.output as any, 30, null);
@@ -158,6 +158,8 @@ describe("terminal background", () => {
     expect([t.background, t.read()]).toEqual([undefined, "k"]); // the key typed while asking, put back
     expect(await t.next("hi")).toBe("hi"); // typed before the rest came
     expect([await t.next("\x1b\\"), await t.next("\x07")]).toEqual(["\x1b\\", "\x07"]); // Alt+\ and Ctrl+G: an answer's end alone is a key too
+    // keys read together that look like a rest but don't end the answer into a colour pass, however long it is watched
+    expect([await t.next("ff\x07"), await t.next("ab\x1b\\")]).toEqual(["ff\x07", "ab\x1b\\"]);
     expect(await t.next("ff/ffff\x07x")).toBe("x"); // the rest taken, the key after it kept
     expect(await t.next("ff\x07")).toBe("ff\x07"); // once taken, nothing more is
     t = await stalled(["é\x1b]11;rgb:0/0"], "utf8");
@@ -167,6 +169,14 @@ describe("terminal background", () => {
     expect([t.background, await t.next("c"), await t.next("22c")]).toEqual(["dark", "c", ""]); // a typed "c" isn't a rest
     t = await stalled(["\x1b]11;rgb:0/0/0\x1b"]); // cut between the two bytes of its end: the "\\" left is a key too
     expect(await t.next("\\")).toBe("\\");
+    // a newer stalled answer replaces the older one's watch, on the same stdin, and reads still work after
+    const first = terminal(() => ["\x1b]11;rgb:ffff/ff"], 50);
+    await terminalBackground(first.input as any, first.output as any, 30, null);
+    first.output.write = () => (setTimeout(() => first.input.write("\x1b]11;#ff"), 0), true);
+    await terminalBackground(first.input as any, first.output as any, 30, null);
+    const next = async (text: string) => (first.input.write(text), await new Promise((r) => setTimeout(r, 5)), String(first.input.read() ?? ""));
+    // the first one's rest no longer watched; "ff" doesn't make "#ff" a colour; "ffff" does
+    expect([await next("ff/ffff\x07"), await next("ff\x07"), await next("ffff\x07"), await next("ok")]).toEqual(["ff/ffff\x07", "ff\x07", "", "ok"]);
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });

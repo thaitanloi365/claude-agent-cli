@@ -337,15 +337,27 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
     if (keys.length) input.unshift(keys);
-    const rest = !cut || cut.endsWith("\x1B") ? null : cut.startsWith("\x1B[") ? /^[\d;]+c/ : /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i;
-    if (rest) dropRest(input, rest, keys);
+    if (cut) dropRest(input, cut, keys);
   }
 }
-function dropRest(input, rest, given) {
+var unwatchRest = () => {
+};
+function restLength(cut, text2) {
+  if (cut.startsWith("\x1B[")) return /^[\d;]+c/.exec(text2)?.[0].length ?? 0;
+  if (cut.endsWith("\x1B")) return 0;
+  const found = /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i.exec(text2)?.[0];
+  const spec = found ? /^\x1b\]11;([^\x07\x1b]*)/.exec(cut + found)?.[1] : void 0;
+  return spec && /^(?:rgba?:[0-9a-f]{1,4}(?:\/[0-9a-f]{1,4}){2,3}|#(?:[0-9a-f]{3})+)$/i.test(spec) ? found.length : 0;
+}
+function dropRest(input, cut, given) {
+  unwatchRest();
   const read = input.read;
   let skip;
-  const stop = () => void (input.read = read);
-  setTimeout(stop, 1e4).unref?.();
+  unwatchRest = () => {
+    input.read = read;
+    unwatchRest = () => {
+    };
+  };
   input.read = function(size) {
     const chunk = read.call(input, size);
     if (chunk === null) return chunk;
@@ -353,10 +365,10 @@ function dropRest(input, rest, given) {
     skip ??= typeof chunk === "string" ? given.toString(input.readableEncoding ?? "utf8").length : given.length;
     const at2 = Math.min(skip, text2.length);
     skip -= at2;
-    const found = rest.exec(text2.slice(at2));
-    if (!found) return chunk;
-    stop();
-    const kept = text2.slice(0, at2) + text2.slice(at2 + found[0].length);
+    const length = restLength(cut, text2.slice(at2));
+    if (!length) return chunk;
+    unwatchRest();
+    const kept = text2.slice(0, at2) + text2.slice(at2 + length);
     if (!kept) return input.read(size);
     return typeof chunk === "string" ? kept : Buffer.from(kept, "latin1");
   };

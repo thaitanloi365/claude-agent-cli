@@ -207,20 +207,34 @@ export async function terminalBackground(input = process.stdin, output = process
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
     if (keys.length) input.unshift(keys);
-    // A rest counts only with colour characters before its end: a bare end (ESC \, BEL) or a lone "\" is also a key (Alt+\,
-    // Ctrl+G, \), so it passes; the prompt ignores the first two.
-    const rest = !cut || cut.endsWith("\x1b") ? null : cut.startsWith("\x1b[") ? /^[\d;]+c/ : /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i;
-    if (rest) dropRest(input, rest, keys);
+    if (cut) dropRest(input, cut, keys);
   }
 }
 
-/** Takes the rest of a stalled answer out of what Ink reads next, should it come within 10 s: `rest` matches only what no key
- * sends, so typed keys pass, and the keys put back before it (`given`) are not looked at. */
-function dropRest(input: NodeJS.ReadStream, rest: RegExp, given: Buffer): void {
+let unwatchRest = () => {}; // one stalled answer watched at a time: a newer one replaces it
+
+/** How long the rest of the stalled answer `cut` is at the start of `text`, or 0. It counts only when it ends the answer
+ * into a colour, or digits ending device attributes: no key sends that, even with several keys read together. A bare end
+ * (ESC \, BEL) or the lone "\" left of an answer cut inside its ST is also a key (Alt+\, Ctrl+G, \), so it passes; the
+ * prompt ignores the first two. */
+function restLength(cut: string, text: string): number {
+  if (cut.startsWith("\x1b[")) return /^[\d;]+c/.exec(text)?.[0].length ?? 0;
+  if (cut.endsWith("\x1b")) return 0;
+  const found = /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i.exec(text)?.[0];
+  const spec = found ? /^\x1b\]11;([^\x07\x1b]*)/.exec(cut + found)?.[1] : undefined;
+  return spec && /^(?:rgba?:[0-9a-f]{1,4}(?:\/[0-9a-f]{1,4}){2,3}|#(?:[0-9a-f]{3})+)$/i.test(spec) ? found!.length : 0; // exactly a colour
+}
+
+/** Takes the rest of a stalled answer out of what Ink reads next, whenever it comes; typed keys pass (see restLength), and
+ * the keys put back before it (`given`) are not looked at. */
+function dropRest(input: NodeJS.ReadStream, cut: string, given: Buffer): void {
+  unwatchRest();
   const read = input.read;
   let skip: number | undefined;
-  const stop = () => void (input.read = read);
-  setTimeout(stop, 10_000).unref?.();
+  unwatchRest = () => {
+    input.read = read;
+    unwatchRest = () => {};
+  };
   input.read = function (size?: number) {
     const chunk = read.call(input, size);
     if (chunk === null) return chunk;
@@ -229,10 +243,10 @@ function dropRest(input: NodeJS.ReadStream, rest: RegExp, given: Buffer): void {
     skip ??= typeof chunk === "string" ? given.toString(input.readableEncoding ?? "utf8").length : given.length;
     const at = Math.min(skip, text.length);
     skip -= at;
-    const found = rest.exec(text.slice(at));
-    if (!found) return chunk;
-    stop();
-    const kept = text.slice(0, at) + text.slice(at + found[0].length);
+    const length = restLength(cut, text.slice(at));
+    if (!length) return chunk;
+    unwatchRest();
+    const kept = text.slice(0, at) + text.slice(at + length);
     if (!kept) return input.read(size); // nothing else came with it: the next chunk, or none yet
     return typeof chunk === "string" ? kept : Buffer.from(kept, "latin1");
   };
