@@ -182,6 +182,10 @@ const ADDED: DiffColours = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 
 const ADDED_256: DiffColours = { row: 22, word: 28, mark: [80, 200, 80] };
 const REMOVED: DiffColours = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
 const ADDED_LIGHT: DiffColours = { row: [220, 255, 220], word: [178, 255, 178], mark: [36, 138, 61] };
+// The colour-blind themes' added rows: blue rather than green; removed rows and code colours stay as in dark or light.
+const ADDED_DALTONIZED: DiffColours = { row: [0, 27, 41], word: [0, 48, 71], mark: [81, 160, 200] };
+const ADDED_DALTONIZED_256: DiffColours = { row: 17, word: 24, mark: [81, 160, 200] };
+const ADDED_LIGHT_DALTONIZED: DiffColours = { row: [219, 237, 255], word: [179, 217, 255], mark: [36, 87, 138] };
 const REMOVED_LIGHT: DiffColours = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 34, 46] };
 /** Plain code on a coloured row, by theme; elsewhere plain code keeps the terminal's colour. */
 const CODE_TEXT = (): Rgb => (theme.light ? [51, 51, 51] : [248, 248, 242]);
@@ -199,6 +203,10 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
   const room = Math.max(1, width - digits - 3); // the code's columns: the row less its number and sign
   const wrap = (code: string) => wrapCode(code, room);
   const deep = chalk.level >= 3; // 24-bit colour; else Claude Code's 256-colour picks for added rows (dark only)
+  let plus = deep ? ADDED : ADDED_256; // an added row's colours, and its code's
+  if (theme.daltonized) plus = deep ? ADDED_DALTONIZED : ADDED_DALTONIZED_256;
+  if (theme.light) plus = theme.daltonized ? ADDED_LIGHT_DALTONIZED : ADDED_LIGHT;
+  const plusCode = theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
   // A removed line is plain text; an added one has its code's colours, lighter ones on a 256-colour green.
   const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][], code?: Map<string, Colour | null>) => {
     const pieces: [string, Colour | undefined][] = code ? codeSegments(body, language, code) : [[body, undefined]];
@@ -222,8 +230,7 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
         lines.push(...row(theme.light ? REMOVED_LIGHT : REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        if (theme.light) lines.push(...row(ADDED_LIGHT, newLine++, "+", body, words.get(k) ?? [], CODE_COLOURS_LIGHT));
-        else lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
+        lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
       } else if (line[0] === " ") {
         const n = newLine++;
         lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i) => chalk.dim(i ? blank : number(n)) + ` ${code}`));

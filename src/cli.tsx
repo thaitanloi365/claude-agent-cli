@@ -30,7 +30,7 @@ import { discoverAllSkills, renderSkillsTable, syncSkillsToClaudeHome } from "./
 import { TranscriptBuilder, type Item } from "./stream.ts";
 import { BUILTIN_AGENTS, getAgentSpec, loadCustomAgents } from "./subagents.ts";
 import { App, askBridge } from "./ui/App.tsx";
-import { isLight, setTheme } from "./ui/theme.ts";
+import { setTheme } from "./ui/theme.ts";
 import { ItemView } from "./ui/ItemView.tsx";
 import { creditDashboard, recentActivity } from "./usage.ts";
 
@@ -118,7 +118,7 @@ const filterList = (value?: string) => (value ? value.split(",").map((s) => s.tr
 function sessionConfig(f: Flags): CagentConfig {
   if (f.effort && !(EFFORTS as readonly string[]).includes(f.effort)) throw new UsageError(`--effort: choose from ${EFFORTS.join(", ")}.`);
   const config = loadConfig();
-  setTheme(isLight(themeName(config))); // before anything is drawn
+  setTheme(themeName(config)); // before anything is drawn
   if (f.effort) config.effort = f.effort;
   if (f["add-dir"]?.length) config.add_dirs = f["add-dir"];
   const allowed = [...(f["allowed-tools"] ?? []), ...(f.allowedTools ?? [])];

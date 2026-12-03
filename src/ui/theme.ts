@@ -1,7 +1,8 @@
-/** Claude Code's theme colours, dark or light; setTheme picks one before anything is drawn. */
+/** Claude Code's theme colours: dark, light, and their colour-blind (daltonized) kinds; setTheme picks one before anything is drawn. */
 
 const DARK = {
   light: false,
+  daltonized: false,
   claude: "#d77757",
   shimmer: "#eb9f7f",
   permission: "#b1b9f9",
@@ -19,6 +20,7 @@ const DARK = {
 
 const LIGHT: typeof DARK = {
   light: true,
+  daltonized: false,
   claude: "#d77757",
   shimmer: "#f59575",
   permission: "#5769f7",
@@ -34,16 +36,41 @@ const LIGHT: typeof DARK = {
   background: "#009999",
 };
 
+const DARK_DALTONIZED: typeof DARK = {
+  ...DARK,
+  daltonized: true,
+  claude: "#ff9933",
+  shimmer: "#ffb765",
+  permission: "#99ccff",
+  success: "#3399ff",
+  error: "#ff6666",
+  warning: "#ffcc00",
+  bash: "#3399ff",
+  plan: "#669999",
+};
+
+const LIGHT_DALTONIZED: typeof DARK = {
+  ...LIGHT,
+  daltonized: true,
+  claude: "#ff9933",
+  shimmer: "#ffb765",
+  permission: "#3366ff",
+  success: "#006699",
+  error: "#cc0000",
+  warning: "#ff9900",
+  bash: "#0066cc",
+  plan: "#336666",
+  userBg: "#dcdcdc",
+};
+
 export const theme = { ...DARK };
 
-export function setTheme(light: boolean): void {
-  Object.assign(theme, light ? LIGHT : DARK);
-}
-
-/** Whether a Claude Code theme name is a light one. "auto" reads the terminal's background from COLORFGBG, as Claude Code
- * does when the terminal hasn't told it; shortcut: Claude Code also asks the terminal (OSC 11), cagent falls back to dark. */
-export function isLight(name: string | null | undefined, colorfgbg = process.env.COLORFGBG): boolean {
-  if (name !== "auto") return Boolean(name?.startsWith("light"));
+/** Draw in a Claude Code theme: dark, light, dark-daltonized, light-daltonized; the ANSI-only ones as plain dark or light.
+ * "auto" reads the terminal's background from COLORFGBG, as Claude Code does when the terminal hasn't told it;
+ * shortcut: Claude Code also asks the terminal (OSC 11), cagent falls back to dark. */
+export function setTheme(name: string | null | undefined, colorfgbg = process.env.COLORFGBG): void {
   const bg = Number(colorfgbg?.split(";").at(-1) || NaN);
-  return Number.isInteger(bg) && bg > 6 && bg <= 15 && bg !== 8; // 0 to 6 and 8 are dark backgrounds
+  const light = name === "auto" ? Number.isInteger(bg) && bg > 6 && bg <= 15 && bg !== 8 : Boolean(name?.startsWith("light")); // backgrounds 0 to 6 and 8 are dark
+  const daltonized = Boolean(name?.endsWith("-daltonized"));
+  Object.assign(theme, light ? (daltonized ? LIGHT_DALTONIZED : LIGHT) : daltonized ? DARK_DALTONIZED : DARK);
 }

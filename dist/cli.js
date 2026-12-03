@@ -163,6 +163,7 @@ import wrapAnsi from "wrap-ansi";
 // src/ui/theme.ts
 var DARK = {
   light: false,
+  daltonized: false,
   claude: "#d77757",
   shimmer: "#eb9f7f",
   permission: "#b1b9f9",
@@ -180,6 +181,7 @@ var DARK = {
 };
 var LIGHT = {
   light: true,
+  daltonized: false,
   claude: "#d77757",
   shimmer: "#f59575",
   permission: "#5769f7",
@@ -194,14 +196,37 @@ var LIGHT = {
   userBg: "#f0f0f0",
   background: "#009999"
 };
+var DARK_DALTONIZED = {
+  ...DARK,
+  daltonized: true,
+  claude: "#ff9933",
+  shimmer: "#ffb765",
+  permission: "#99ccff",
+  success: "#3399ff",
+  error: "#ff6666",
+  warning: "#ffcc00",
+  bash: "#3399ff",
+  plan: "#669999"
+};
+var LIGHT_DALTONIZED = {
+  ...LIGHT,
+  daltonized: true,
+  claude: "#ff9933",
+  shimmer: "#ffb765",
+  permission: "#3366ff",
+  success: "#006699",
+  error: "#cc0000",
+  warning: "#ff9900",
+  bash: "#0066cc",
+  plan: "#336666",
+  userBg: "#dcdcdc"
+};
 var theme = { ...DARK };
-function setTheme(light) {
-  Object.assign(theme, light ? LIGHT : DARK);
-}
-function isLight(name, colorfgbg = process.env.COLORFGBG) {
-  if (name !== "auto") return Boolean(name?.startsWith("light"));
+function setTheme(name, colorfgbg = process.env.COLORFGBG) {
   const bg2 = Number(colorfgbg?.split(";").at(-1) || NaN);
-  return Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8;
+  const light = name === "auto" ? Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8 : Boolean(name?.startsWith("light"));
+  const daltonized = Boolean(name?.endsWith("-daltonized"));
+  Object.assign(theme, light ? daltonized ? LIGHT_DALTONIZED : LIGHT : daltonized ? DARK_DALTONIZED : DARK);
 }
 
 // src/render.ts
@@ -330,6 +355,9 @@ var ADDED = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
 var ADDED_256 = { row: 22, word: 28, mark: [80, 200, 80] };
 var REMOVED = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
 var ADDED_LIGHT = { row: [220, 255, 220], word: [178, 255, 178], mark: [36, 138, 61] };
+var ADDED_DALTONIZED = { row: [0, 27, 41], word: [0, 48, 71], mark: [81, 160, 200] };
+var ADDED_DALTONIZED_256 = { row: 17, word: 24, mark: [81, 160, 200] };
+var ADDED_LIGHT_DALTONIZED = { row: [219, 237, 255], word: [179, 217, 255], mark: [36, 87, 138] };
 var REMOVED_LIGHT = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 34, 46] };
 var CODE_TEXT = () => theme.light ? [51, 51, 51] : [248, 248, 242];
 var HUNK_BREAK = chalk.dim("...");
@@ -340,6 +368,10 @@ function diffRows(hunks, width, language = null) {
   const room = Math.max(1, width - digits - 3);
   const wrap = (code) => wrapCode(code, room);
   const deep = chalk.level >= 3;
+  let plus = deep ? ADDED : ADDED_256;
+  if (theme.daltonized) plus = deep ? ADDED_DALTONIZED : ADDED_DALTONIZED_256;
+  if (theme.light) plus = theme.daltonized ? ADDED_LIGHT_DALTONIZED : ADDED_LIGHT;
+  const plusCode = theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
   const row = (colours, n2, sign, body, words, code) => {
     const pieces = code ? codeSegments(body, language, code) : [[body, void 0]];
     return wrap(paint(pieces, words, colours.word)).map(
@@ -362,8 +394,7 @@ function diffRows(hunks, width, language = null) {
         lines.push(...row(theme.light ? REMOVED_LIGHT : REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        if (theme.light) lines.push(...row(ADDED_LIGHT, newLine++, "+", body, words.get(k) ?? [], CODE_COLOURS_LIGHT));
-        else lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
+        lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
       } else if (line[0] === " ") {
         const n2 = newLine++;
         lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code2}`));
@@ -3644,7 +3675,7 @@ var filterList = (value) => value ? value.split(",").map((s) => s.trim()).filter
 function sessionConfig(f) {
   if (f.effort && !EFFORTS.includes(f.effort)) throw new UsageError(`--effort: choose from ${EFFORTS.join(", ")}.`);
   const config = loadConfig();
-  setTheme(isLight(themeName(config)));
+  setTheme(themeName(config));
   if (f.effort) config.effort = f.effort;
   if (f["add-dir"]?.length) config.add_dirs = f["add-dir"];
   const allowed = [...f["allowed-tools"] ?? [], ...f.allowedTools ?? []];

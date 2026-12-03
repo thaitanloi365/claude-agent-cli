@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
-import { isLight } from "../src/ui/theme.ts";
+import { setTheme, theme } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
@@ -69,9 +69,20 @@ describe("theme", () => {
     } finally {
       writeFileSync(CLAUDE_CLI_CONFIG, "{}");
     }
-    expect(["dark", "light", "light-ansi", "dark-daltonized", null].map((name) => isLight(name, "15;7"))).toEqual([false, true, true, false, false]);
-    // auto: background 0 to 6 and 8 are dark, 7 and 9 to 15 light; none or nonsense is dark
-    expect(["15;0", "0;8", "0;7", "0;default;15", "0;9", "", undefined, "0;16"].map((bg) => isLight("auto", bg))).toEqual([false, false, true, true, true, false, false, false]);
+    const drawn = (name: string | null, bg?: string) => {
+      setTheme(name, bg);
+      return `${theme.light ? "light" : "dark"}${theme.daltonized ? "-daltonized" : ""}`;
+    };
+    try {
+      const names = ["dark", "light", "light-ansi", "dark-daltonized", "light-daltonized", null];
+      expect(names.map((name) => drawn(name, "15;7"))).toEqual(["dark", "light", "light", "dark-daltonized", "light-daltonized", "dark"]);
+      // auto: background 0 to 6 and 8 are dark, 7 and 9 to 15 light; none or nonsense is dark
+      const backgrounds = ["15;0", "0;8", "0;7", "0;default;15", "0;9", "", undefined, "0;16"];
+      expect(backgrounds.map((bg) => drawn("auto", bg))).toEqual(["dark", "dark", "light", "light", "light", "dark", "dark", "dark"]);
+      expect([drawn("dark-daltonized"), theme.claude, theme.success]).toEqual(["dark-daltonized", "#ff9933", "#3399ff"]); // Claude Code's colour-blind orange and blue
+    } finally {
+      setTheme("dark");
+    }
   });
 });
 

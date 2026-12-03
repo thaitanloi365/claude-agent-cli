@@ -24,7 +24,7 @@ describe("highlightLine", () => {
   test("the light theme has Claude Code's light colours for code and diff rows", () => {
     const level = chalk.level;
     chalk.level = 3;
-    setTheme(true);
+    setTheme("light");
     try {
       const line = highlightLine('export class Box { name = "a"; } // hi', "ts");
       expect(line).toContain("\x1b[38;2;167;29;93mexport"); // a keyword
@@ -42,7 +42,33 @@ describe("highlightLine", () => {
       chalk.level = 2; // no special 256 picks in light: the green row converts as any colour does
       expect(diffRows(hunk, 30, "ts").lines[1]).toContain("\x1b[48;5;194m");
     } finally {
-      setTheme(false);
+      setTheme("dark");
+      chalk.level = level;
+    }
+  });
+
+  test("the colour-blind themes draw added rows blue, as Claude Code's do; removed rows stay red", () => {
+    const level = chalk.level;
+    const hunk = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-let sum = 0;", "+let sum = 10;"] }];
+    try {
+      chalk.level = 3;
+      setTheme("dark-daltonized");
+      let [minus, plus] = diffRows(hunk, 30, "ts").lines as [string, string];
+      expect(minus).toContain("\x1b[48;2;61;1;0m");
+      expect(plus).toContain("\x1b[48;2;0;27;41m\x1b[38;2;81;160;200m 1 +");
+      expect(plus).toContain("\x1b[48;2;0;48;71m");
+      chalk.level = 2;
+      plus = diffRows(hunk, 30, "ts").lines[1]!;
+      expect(plus).toContain("\x1b[48;5;17m"); // Claude Code's own 256 picks
+      expect(plus).toContain("\x1b[48;5;24m\x1b[38;5;183m10"); // and the lighter code on them, as dark's
+      chalk.level = 3;
+      setTheme("light-daltonized");
+      [minus, plus] = diffRows(hunk, 30, "ts").lines as [string, string];
+      expect(minus).toContain("\x1b[48;2;255;220;220m");
+      expect(plus).toContain("\x1b[48;2;219;237;255m\x1b[38;2;36;87;138m 1 +");
+      expect(plus).toContain("\x1b[48;2;179;217;255m\x1b[38;2;0;134;179m10");
+    } finally {
+      setTheme("dark");
       chalk.level = level;
     }
   });
