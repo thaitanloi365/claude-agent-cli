@@ -3548,6 +3548,17 @@ function readStdin(stdin = process.stdin, waitMs = 3e3) {
 function permissionMode(f) {
   return f["dangerously-skip-permissions"] ? "bypass" : f["permission-mode"] ?? f.mode ?? null;
 }
+var RESUME_FLAGS = ["model", "agent", "effort", "skills", "mcp", "add-dir", "allowed-tools", "allowedTools", "disallowed-tools", "disallowedTools", "append-system-prompt"];
+var shellWord = (s) => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
+function resumeCommand(f, id, cwd) {
+  const mode = permissionMode(f);
+  const flags = RESUME_FLAGS.flatMap(
+    (name) => [f[name] ?? []].flat().flatMap((v) => v.startsWith("-") ? [`--${name}=${v}`] : [`--${name}`, v])
+    // '=' keeps a value like '-x' from reading as a flag
+  );
+  const words = ["cagent", "--resume", id, ...mode ? ["--mode", mode] : [], ...flags];
+  return `cd ${shellWord(cwd)} && ${words.map(shellWord).join(" ")}`;
+}
 async function runRepl(f, resume) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     printError("Needs a Terminal", "The interactive session needs a terminal.", 'Use cagent -p "prompt", or pipe a prompt in.');
@@ -3577,7 +3588,7 @@ async function runRepl(f, resume) {
   await app.waitUntilExit();
   session.close();
   const id = session.activeSessionId ?? session.resume;
-  if (id) process.stdout.write(`${chalk9.dim("Resume this session with:")} cagent --resume ${id}
+  if (id) process.stdout.write(`${chalk9.dim("Resume this session with:")} ${resumeCommand(f, id, session.cwd)}
 `);
   process.exit(0);
 }
@@ -3813,5 +3824,6 @@ ${piped}` : piped;
 if (import.meta.main ?? true) await main();
 export {
   main,
-  readStdin
+  readStdin,
+  resumeCommand
 };

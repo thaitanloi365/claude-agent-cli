@@ -179,6 +179,21 @@ function permissionMode(f: Flags): string | null {
   return f["dangerously-skip-permissions"] ? "bypass" : (f["permission-mode"] ?? f.mode ?? null);
 }
 
+/** Flags that shape a session, carried into the resume command; API keys never are. */
+const RESUME_FLAGS = ["model", "agent", "effort", "skills", "mcp", "add-dir", "allowed-tools", "allowedTools", "disallowed-tools", "disallowedTools", "append-system-prompt"] as const;
+
+const shellWord = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+
+/** The command that picks this conversation back up: from its folder (sessions are saved per folder, e.g. a worktree) with the flags it started with. */
+export function resumeCommand(f: Flags, id: string, cwd: string): string {
+  const mode = permissionMode(f);
+  const flags = RESUME_FLAGS.flatMap((name) =>
+    [f[name] ?? []].flat().flatMap((v) => (v.startsWith("-") ? [`--${name}=${v}`] : [`--${name}`, v])), // '=' keeps a value like '-x' from reading as a flag
+  );
+  const words = ["cagent", "--resume", id, ...(mode ? ["--mode", mode] : []), ...flags];
+  return `cd ${shellWord(cwd)} && ${words.map(shellWord).join(" ")}`;
+}
+
 async function runRepl(f: Flags, resume: string | null): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     printError("Needs a Terminal", "The interactive session needs a terminal.", 'Use cagent -p "prompt", or pipe a prompt in.');
@@ -208,7 +223,7 @@ async function runRepl(f: Flags, resume: string | null): Promise<void> {
   await app.waitUntilExit();
   session.close();
   const id = session.activeSessionId ?? session.resume;
-  if (id) process.stdout.write(`${chalk.dim("Resume this session with:")} cagent --resume ${id}\n`);
+  if (id) process.stdout.write(`${chalk.dim("Resume this session with:")} ${resumeCommand(f, id, session.cwd)}\n`);
   process.exit(0);
 }
 
