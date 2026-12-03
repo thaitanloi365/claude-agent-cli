@@ -89,6 +89,19 @@ describe("diffRows", () => {
     expect([cut.rows.length, cut.hidden, Math.round(cut.hiddenChars / 1000)]).toEqual([10, 1, 5]);
   });
 
+  test("a leading tab shows as 2 spaces and a later one reaches the next 8-column stop, as in Claude Code", () => {
+    const hunk = [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: [" \tx\ty", "+a\tb\tc"] }];
+    expect(diffRows(hunk, 30, "makefile").lines.map(stripVTControlCharacters)).toEqual([" 1    x     y", " 2 +a       b       c         "]);
+    expect(previewRows("/r/Makefile", "all:\tdeps\n\tmake it\n", 30).rows.map(stripVTControlCharacters)).toEqual([" 1 all:    deps", " 2   make it"]);
+    const level = chalk.level;
+    chalk.level = 3; // colour codes in the line must not count as columns
+    try {
+      expect(stripVTControlCharacters(diffRows(hunk, 30, "ts").lines[1]!)).toBe(" 2 +a       b       c         ");
+    } finally {
+      chalk.level = level;
+    }
+  });
+
   test("an edit's snippets become hunks numbered from where they sit in the file", () => {
     expect(patchOf("a\nb\n", "a\nB\n", 7)).toMatchObject([{ oldStart: 7, newStart: 7, lines: [" a", "-b", "+B"] }]);
   });

@@ -267,10 +267,11 @@ function diffRows(hunks, width, language = null) {
   let removed = 0;
   for (const [i, hunk] of hunks.entries()) {
     if (i) lines.push(HUNK_BREAK);
-    const words = changedWords(hunk.lines);
+    const code = hunk.lines.map((line) => line.slice(0, 1) + leadingTabs(line.slice(1)));
+    const words = changedWords(code);
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
-    for (const [k, line] of hunk.lines.entries()) {
+    for (const [k, line] of code.entries()) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
@@ -280,7 +281,7 @@ function diffRows(hunks, width, language = null) {
         lines.push(...row(ADDED, newLine++, "+", body, words.get(k) ?? []));
       } else if (line[0] === " ") {
         const n2 = newLine++;
-        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code}`));
+        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code2}`));
         oldLine++;
       }
     }
@@ -288,7 +289,24 @@ function diffRows(hunks, width, language = null) {
   return { lines, added, removed };
 }
 function wrapCode(code, room) {
-  return wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
+  return wrapAnsi(expandTabs(code), room, { hard: true, wordWrap: false, trim: false }).split("\n");
+}
+function leadingTabs(line) {
+  return line.replace(/^\t+/, (tabs) => "  ".repeat(tabs.length));
+}
+function expandTabs(code) {
+  if (!code.includes("	")) return code;
+  let column = 0;
+  return code.replace(/\x1b\[[0-9;]*m|\t|[^\x1b\t]+/g, (part) => {
+    if (part[0] === "\x1B") return part;
+    if (part !== "	") {
+      column += stringWidth(part);
+      return part;
+    }
+    const spaces = 8 - column % 8;
+    column += spaces;
+    return " ".repeat(spaces);
+  });
 }
 var WRITE_PREVIEW_ROWS = 10;
 function previewRows(path, content, width) {
@@ -302,8 +320,9 @@ function previewRows(path, content, width) {
   for (const [i, line] of first.entries()) {
     const left2 = WRITE_PREVIEW_ROWS - rows.length;
     if (!left2) break;
-    const wrapped = wrapCode(language ? highlightLine(line, language) : line, Math.max(1, width - digits - 2));
-    rows.push(...wrapped.slice(0, left2).map((code, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
+    const code = leadingTabs(line);
+    const wrapped = wrapCode(language ? highlightLine(code, language) : code, Math.max(1, width - digits - 2));
+    rows.push(...wrapped.slice(0, left2).map((code2, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code2));
     if (wrapped.length > left2) {
       hiddenChars = content.length - seen - Math.floor(line.length * left2 / wrapped.length);
       break;

@@ -169,10 +169,11 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
   let removed = 0;
   for (const [i, hunk] of hunks.entries()) {
     if (i) lines.push(HUNK_BREAK);
-    const words = changedWords(hunk.lines);
+    const code = hunk.lines.map((line) => line.slice(0, 1) + leadingTabs(line.slice(1))); // the CLI's own patch has none left
+    const words = changedWords(code);
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
-    for (const [k, line] of hunk.lines.entries()) {
+    for (const [k, line] of code.entries()) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
@@ -192,7 +193,28 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
 
 /** Code broken into rows `room` columns wide, mid-word as Claude Code breaks it, its colours carried across. */
 function wrapCode(code: string, room: number): string[] {
-  return wrapAnsi(code, room, { hard: true, wordWrap: false, trim: false }).split("\n");
+  return wrapAnsi(expandTabs(code), room, { hard: true, wordWrap: false, trim: false }).split("\n");
+}
+
+/** Leading tabs as two spaces each, as the CLI and Claude Code show code (its convertLeadingTabsToSpaces). */
+function leadingTabs(line: string): string {
+  return line.replace(/^\t+/, (tabs) => "  ".repeat(tabs.length));
+}
+
+/** Tabs (after leadingTabs, those inside a line) as spaces to the next 8-column stop from the start of the code, as Claude Code draws them; colour codes take no columns. */
+function expandTabs(code: string): string {
+  if (!code.includes("\t")) return code;
+  let column = 0;
+  return code.replace(/\x1b\[[0-9;]*m|\t|[^\x1b\t]+/g, (part) => {
+    if (part[0] === "\x1b") return part;
+    if (part !== "\t") {
+      column += stringWidth(part);
+      return part;
+    }
+    const spaces = 8 - (column % 8);
+    column += spaces;
+    return " ".repeat(spaces);
+  });
 }
 
 const WRITE_PREVIEW_ROWS = 10;
@@ -211,7 +233,8 @@ export function previewRows(path: string, content: string, width: number): { row
   for (const [i, line] of first.entries()) {
     const left = WRITE_PREVIEW_ROWS - rows.length;
     if (!left) break;
-    const wrapped = wrapCode(language ? highlightLine(line, language) : line, Math.max(1, width - digits - 2));
+    const code = leadingTabs(line);
+    const wrapped = wrapCode(language ? highlightLine(code, language) : code, Math.max(1, width - digits - 2));
     rows.push(...wrapped.slice(0, left).map((code, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
     if (wrapped.length > left) {
       hiddenChars = content.length - seen - Math.floor((line.length * left) / wrapped.length);
