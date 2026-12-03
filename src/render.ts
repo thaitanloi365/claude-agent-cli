@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, extname, isAbsolute, relative, sep } from "node:path";
-import chalk, { type ChalkInstance } from "chalk";
+import chalk, { Chalk, type ChalkInstance } from "chalk";
 import Table from "cli-table3";
 import { diffArrays, structuredPatch } from "diff";
 import type { HLJSApi } from "highlight.js";
@@ -158,17 +158,22 @@ function to256([r, g, b]: Rgb): number {
   return far(grey, grey, grey) < far(CUBE[sr]!, CUBE[sg]!, CUBE[sb]!) ? 232 + shade : cube;
 }
 
-/** Text in a colour as Claude Code writes it: 24-bit where the terminal has it, else Claude Code's 256-colour pick. */
+// Claude Code writes 256-colour codes for code and diffs wherever 24-bit colour is missing, a 16-colour terminal too.
+const chalk256 = new Chalk({ level: 2 });
+
+/** Text in a colour as Claude Code writes it: 24-bit where the terminal has it, else Claude Code's 256-colour pick, even
+ * where chalk would bring it down to 16 colours; no colour when colour is off. */
 function fg(colour: Colour) {
-  if (typeof colour === "number") return chalk.ansi256(colour);
-  return chalk.level >= 3 ? chalk.rgb(...colour) : chalk.ansi256(to256(colour));
+  if (chalk.level >= 3 && typeof colour !== "number") return chalk.rgb(...colour);
+  return (chalk.level ? chalk256 : chalk).ansi256(typeof colour === "number" ? colour : to256(colour));
 }
 
 /** A background, as fg. */
 function bg(colour: Colour) {
-  if (typeof colour === "number") return chalk.bgAnsi256(colour);
-  return chalk.level >= 3 ? chalk.bgRgb(...colour) : chalk.bgAnsi256(to256(colour));
+  if (chalk.level >= 3 && typeof colour !== "number") return chalk.bgRgb(...colour);
+  return (chalk.level ? chalk256 : chalk).bgAnsi256(typeof colour === "number" ? colour : to256(colour));
 }
+
 // Claude Code's dark diff colours: the row, a changed word on it, and the line number and sign.
 type DiffColours = { row: Colour; word: Colour; mark: Colour };
 const ADDED: DiffColours = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };

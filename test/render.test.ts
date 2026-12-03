@@ -36,6 +36,7 @@ describe("diffRows", () => {
     expect([added, removed]).toEqual([3, 2]);
     expect(lines.map(stripVTControlCharacters)).toEqual(["  5  l5", "  6 -l6     ", "  6 +L6     ", "  7 +new    ", "  8  l7", "...", " 10  l9", " 10 -l10    ", " 11 +L10    "]);
     expect(lines[5]).toBe(HUNK_BREAK);
+    expect([...lines, ...diffRows(hunks, 12, "ts").lines].join("")).not.toContain("\x1b["); // colour off: none, code colours included
   });
 
   test("colours rows as Claude Code does: code colours on context and added lines, changed words brighter when lines are alike", () => {
@@ -60,9 +61,9 @@ describe("diffRows", () => {
     }
   });
 
-  test("on a 256-colour terminal it writes Claude Code's own codes: its conversion, and a lighter added row on 22 and 28", () => {
+  test.each([2, 1] as const)("short of 24-bit colour (chalk level %d) it writes Claude Code's 256 codes: its conversion, an added row on 22 and 28", (terminal) => {
     const level = chalk.level;
-    chalk.level = 2;
+    chalk.level = terminal; // a 16-colour terminal gets them too, as from Claude Code
     try {
       const hunk = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" export const a = 1; // x", "-  let sum = 0;", "+  let sum = 10; // start"] }];
       const [context, minus, plus] = diffRows(hunk, 40, "ts").lines as [string, string, string];
