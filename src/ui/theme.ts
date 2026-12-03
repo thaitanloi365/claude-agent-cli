@@ -1,6 +1,8 @@
 /** Claude Code's theme colours: dark, light, and their colour-blind (daltonized) and ANSI-only kinds; setTheme picks one before
  * anything is drawn. An ANSI-only theme names the terminal's own 16 colours, as chalk and Ink call them. */
 
+import { spawnSync } from "node:child_process";
+
 const DARK = {
   light: false,
   daltonized: false,
@@ -130,14 +132,33 @@ const QUERY = "\x1b]11;?\x07";
 const ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
 const ATTRIBUTES = /\x1b\[\?[\d;]*c/; // the device-attributes answer
 
-/** The multiplexer cagent runs in, as Claude Code tells it: tmux or screen pass a query on to the outer terminal. */
-const multiplexer = () => (process.env.TMUX ? "tmux" : process.env.STY ? "screen" : null);
+/** Whether tmux runs as iTerm2's integration (tmux -CC), where passthrough doesn't reach iTerm2. Claude Code's own test: its
+ * environment, else (no TERM_PROGRAM to go by) tmux's word for it. */
+export function tmuxControlMode(
+  env = process.env,
+  ask: () => { status: number | null; stdout: string } = () => spawnSync("tmux", ["display-message", "-p", "#{client_control_mode}"], { encoding: "utf8", timeout: 2000 }),
+): boolean {
+  if (!env.TMUX) return false;
+  const term = env.TERM ?? "";
+  if (env.TERM_PROGRAM === "iTerm.app" && !term.startsWith("screen") && !term.startsWith("tmux")) return true;
+  if (env.TERM_PROGRAM) return false;
+  const answer = ask(); // no tmux to run: an error, not control mode
+  return answer.status === 0 && answer.stdout.trim() === "1";
+}
+
+let controlMode: boolean | undefined; // asked once, as Claude Code does
+
+/** The multiplexer that passes a query on to the outer terminal, as Claude Code tells it: tmux or screen, not tmux -CC. */
+function multiplexer(): "tmux" | "screen" | null {
+  if (!process.env.TMUX && !process.env.STY) return null;
+  if ((controlMode ??= tmuxControlMode())) return null;
+  return process.env.TMUX ? "tmux" : "screen";
+}
 
 /** Asks the terminal for its background (OSC 11), as Claude Code does for "auto". Inside tmux or screen it first asks the
  * outer terminal through passthrough, waiting up to `muxTimeoutMs` (tmux drops it unless allow-passthrough is on). Then, or
  * else, it asks plainly with a device-attributes query after, which every terminal answers: once that answer is in, any
- * background answer is too, and none can reach the prompt later. shortcut: Claude Code skips passthrough under iTerm2's
- * tmux control mode, which it probes for; cagent doesn't. */
+ * background answer is too, and none can reach the prompt later. */
 export async function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1000, mux = multiplexer(), muxTimeoutMs = 2000): Promise<"light" | "dark" | undefined> {
   if (!input.isTTY || !output.isTTY) return undefined;
   const wasRaw = input.isRaw;

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_CLI_CONFIG, CONFIG_DIR, getApiKey, loadConfig, maskApiKey, promptSuggestionsEnabled, resolveModelName, saveConfig, defaultConfig, themeName } from "../src/config.ts";
 import { PassThrough } from "node:stream";
-import { backgroundOf, onThemeChange, setTheme, terminalBackground, theme, watchTerminalTheme } from "../src/ui/theme.ts";
+import { backgroundOf, onThemeChange, setTheme, terminalBackground, theme, tmuxControlMode, watchTerminalTheme } from "../src/ui/theme.ts";
 import { discoverAllMcpServers, getActiveMcpServers, renderMcpTable } from "../src/mcp.ts";
 import { typedText } from "../src/sessions.ts";
 import { parseSkillMetadata, renderSkillsTable } from "../src/skills.ts";
@@ -141,6 +141,19 @@ describe("terminal background", () => {
     // screen wraps without the "tmux;" name
     const SCREEN = "\x1bP\x1b\x1b]11;?\x07\x1b\\";
     expect(await ask((w) => (w === SCREEN ? [light] : []), "screen")).toEqual({ background: "light", written: [SCREEN] });
+  });
+
+  test("iTerm2's tmux integration is told as Claude Code tells it: from the environment, else by asking tmux", () => {
+    let asked = 0;
+    const tmux = (stdout: string, status = 0) => () => (asked++, { status, stdout });
+    const never = () => expect.unreachable() as never;
+    const TMUX = "/tmp/tmux-501/default,1,0";
+    expect(tmuxControlMode({ TERM: "xterm-256color" }, never)).toBe(false); // not in tmux
+    expect(tmuxControlMode({ TMUX, TERM_PROGRAM: "iTerm.app", TERM: "xterm-256color" }, never)).toBe(true);
+    expect(tmuxControlMode({ TMUX, TERM_PROGRAM: "iTerm.app", TERM: "screen-256color" }, never)).toBe(false); // iTerm2 running tmux plainly
+    expect(tmuxControlMode({ TMUX, TERM_PROGRAM: "ghostty", TERM: "xterm-256color" }, never)).toBe(false);
+    expect([tmuxControlMode({ TMUX, TERM: "tmux-256color" }, tmux("1\n")), tmuxControlMode({ TMUX }, tmux("0\n")), tmuxControlMode({ TMUX }, tmux("", 1))]).toEqual([true, false, false]);
+    expect(asked).toBe(3); // tmux asked only with no TERM_PROGRAM to go by
   });
 
   test("a theme report while the UI runs asks again, keeps the answer from Ink, and redraws on a change", async () => {

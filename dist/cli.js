@@ -161,6 +161,7 @@ import stringWidth from "string-width";
 import wrapAnsi from "wrap-ansi";
 
 // src/ui/theme.ts
+import { spawnSync } from "node:child_process";
 var DARK = {
   light: false,
   daltonized: false,
@@ -278,7 +279,20 @@ function backgroundOf(spec) {
 var QUERY = "\x1B]11;?\x07";
 var ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
 var ATTRIBUTES = /\x1b\[\?[\d;]*c/;
-var multiplexer = () => process.env.TMUX ? "tmux" : process.env.STY ? "screen" : null;
+function tmuxControlMode(env = process.env, ask = () => spawnSync("tmux", ["display-message", "-p", "#{client_control_mode}"], { encoding: "utf8", timeout: 2e3 })) {
+  if (!env.TMUX) return false;
+  const term = env.TERM ?? "";
+  if (env.TERM_PROGRAM === "iTerm.app" && !term.startsWith("screen") && !term.startsWith("tmux")) return true;
+  if (env.TERM_PROGRAM) return false;
+  const answer2 = ask();
+  return answer2.status === 0 && answer2.stdout.trim() === "1";
+}
+var controlMode;
+function multiplexer() {
+  if (!process.env.TMUX && !process.env.STY) return null;
+  if (controlMode ??= tmuxControlMode()) return null;
+  return process.env.TMUX ? "tmux" : "screen";
+}
 async function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1e3, mux = multiplexer(), muxTimeoutMs = 2e3) {
   if (!input.isTTY || !output.isTTY) return void 0;
   const wasRaw = input.isRaw;
@@ -1864,7 +1878,7 @@ import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation4, useA
 import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState as useState4 } from "react";
 
 // src/repl.ts
-import { execFileSync as execFileSync2, spawn, spawnSync } from "node:child_process";
+import { execFileSync as execFileSync2, spawn, spawnSync as spawnSync2 } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename as basename3, join as join7, relative as relative2 } from "node:path";
@@ -2049,7 +2063,7 @@ ${output.slice(-SHELL_NOTE_LIMIT)}
 }
 function gitLocation(cwd) {
   const git2 = (...args) => {
-    const out = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 2e3 });
+    const out = spawnSync2("git", args, { cwd, encoding: "utf8", timeout: 2e3 });
     return out.status === 0 ? out.stdout : void 0;
   };
   const paths = git2("rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")?.trim().split("\n");
@@ -2066,7 +2080,7 @@ function limitCountdown(info, now = Date.now() / 1e3) {
   return `${(info.rateLimitType ?? "limit").replaceAll("_", " ")} resets in ${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 var IMAGE_MAX_EDGE = 1568;
-function clipboardImage(run = spawnSync) {
+function clipboardImage(run = spawnSync2) {
   try {
     if (process.platform === "darwin") {
       const dir = mkdtempSync(join7(tmpdir(), "cagent-clip-"));
