@@ -44,7 +44,7 @@ export function resolveModelName(model: string): string {
   return MODEL_ALIASES[model.toLowerCase().trim()] ?? model.trim();
 }
 
-function readJson(path: string): any {
+export function readJson(path: string): any {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
   } catch {

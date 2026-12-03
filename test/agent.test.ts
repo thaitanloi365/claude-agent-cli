@@ -1,6 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import { AgentSession, buildOptions, printModeWriter, runSingleTurn, userMessage } from "../src/agent.ts";
-import { defaultConfig } from "../src/config.ts";
+import { AgentSession, buildOptions, keyHelperCommand, printModeWriter, runSingleTurn, userMessage } from "../src/agent.ts";
+import { CONFIG_DIR, CONFIG_FILE, defaultConfig } from "../src/config.ts";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { getSessionSpent, loadLedger, recordUsage } from "../src/usage.ts";
 import { fakeSdk, result, tick } from "./fake.ts";
 
@@ -240,5 +242,82 @@ describe("runSingleTurn", () => {
     await runSingleTurn({ prompt: "hi", config: config(), apiKey: "k", outputFormat: "json", permissionMode: "ask", query: sdk.query, ask: async () => "y", write: () => {} });
     const decision = await sdk.instances[0]!.options.canUseTool!("Bash", { command: "ls" }, { signal: new AbortController().signal } as any);
     expect(decision!.behavior).toBe("deny");
+  });
+});
+
+describe("the saved key", () => {
+  const save = (key: string) => {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+    writeFileSync(CONFIG_FILE, JSON.stringify({ anthropic_api_key: key }));
+  };
+  const helperOptions = (keyHelper: string | null, flags: Record<string, unknown> = {}) =>
+    buildOptions({
+      config: { ...config(), ...flags },
+      apiKey: "sk-test",
+      keyHelper,
+      model: "sonnet",
+      agentName: "coder",
+      cwd: "/tmp",
+      permissionMode: () => "acceptEdits",
+      canUseTool: allow,
+      includePartialMessages: true,
+    });
+
+  test("helper mode leaves the env key out and asks the helper", () => {
+    const settingsPath = join(process.env.HOME!, "claude-settings.json");
+    writeFileSync(settingsPath, JSON.stringify({ model: "x" }));
+    process.env.ANTHROPIC_API_KEY = "sk-env";
+    try {
+      const o = helperOptions("the-helper", { claude_settings_path: settingsPath, reuse_claude_cli_config: true });
+      expect(o.env!.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(o.env!.CLAUDE_CODE_API_KEY_HELPER_TTL_MS).toBe("60000");
+      expect((o.settings as any).apiKeyHelper).toBe("the-helper");
+      expect((o.settings as any).model).toBe("x");
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+  });
+
+  test("an explicit key keeps today's options", () => {
+    const o = helperOptions(null);
+    expect(o.env!.ANTHROPIC_API_KEY).toBe("sk-test");
+    expect(o.env!.CLAUDE_CODE_API_KEY_HELPER_TTL_MS).toBeUndefined();
+    expect(o.settings).toBeUndefined();
+  });
+
+  test("a new saved key reaches the running claude", async () => {
+    save("sk-a");
+    const sdk = fakeSdk();
+    const s = new AgentSession({ config: config(), cwd: "/tmp", query: sdk.query });
+    await s.start();
+    try {
+      const fake = sdk.instances[0]!;
+      save("sk-b");
+      await s.savedKeyChanged();
+      expect(fake.applyFlagSettings).toHaveBeenCalledTimes(1);
+      expect(fake.applyFlagSettings).toHaveBeenCalledWith({ apiKeyHelper: keyHelperCommand() });
+      await s.savedKeyChanged();
+      save("");
+      await s.savedKeyChanged();
+      rmSync(CONFIG_FILE, { force: true });
+      await s.savedKeyChanged();
+      expect(fake.applyFlagSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      s.close();
+    }
+  });
+
+  test("a session given its key never watches", async () => {
+    save("sk-a");
+    const { s, sdk } = session();
+    await s.start();
+    try {
+      expect(s.keyHelper).toBeNull();
+      save("sk-b");
+      await s.savedKeyChanged();
+      expect(sdk.instances[0]!.applyFlagSettings).not.toHaveBeenCalled();
+    } finally {
+      s.close();
+    }
   });
 });

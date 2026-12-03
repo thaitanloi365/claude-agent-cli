@@ -11,7 +11,7 @@ import { render, renderToString } from "ink";
 import {
   query
 } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync3, unwatchFile, watchFile } from "node:fs";
 import { resolve } from "node:path";
 
 // src/config.ts
@@ -117,7 +117,13 @@ function promptSuggestionsEnabled(config) {
 function getApiKey(explicit) {
   if (explicit?.trim()) return explicit.trim();
   if (process.env.ANTHROPIC_API_KEY?.trim()) return process.env.ANTHROPIC_API_KEY.trim();
+  return getSavedApiKey();
+}
+function getSavedApiKey() {
   return loadConfig().anthropic_api_key?.trim() || null;
+}
+function usesSavedKey(explicit) {
+  return !explicit?.trim() && !process.env.ANTHROPIC_API_KEY?.trim() && getSavedApiKey() !== null;
 }
 function maskApiKey(key) {
   if (!key) return "Not configured";
@@ -940,6 +946,12 @@ function printModeWriter(format, write = (line) => process.stdout.write(line + "
     else if (format === "text" && kind === "result") write(data.result ?? "");
   };
 }
+var CONFIG_POLL_MS = 2e3;
+var KEY_HELPER_TTL_MS = "60000";
+var shellQuote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
+function keyHelperCommand() {
+  return `${shellQuote(process.execPath)} ${shellQuote(resolve(process.argv[1] ?? ""))} auth print-key`;
+}
 function buildOptions(s) {
   const { config } = s;
   const model = resolveModelName(s.model);
@@ -957,6 +969,7 @@ ${config.append_system_prompt}`;
     skills = s.skillsFilter.some((name) => name === "none" || name === "off") ? [] : s.skillsFilter;
   }
   const settingsPath = config.claude_settings_path;
+  const claudeSettings = config.reuse_claude_cli_config && settingsPath && existsSync3(settingsPath) ? settingsPath : void 0;
   const mode = asPermissionMode(s.permissionMode());
   const options = {
     model,
@@ -978,7 +991,7 @@ ${config.append_system_prompt}`;
     mcpServers: { ...getActiveMcpServers(s.mcpFilter, s.cwd), "cagent-system-tools": createInprocessMcpServer(s.cwd) },
     skills,
     settingSources: ["user", "project", "local"],
-    settings: config.reuse_claude_cli_config && settingsPath && existsSync3(settingsPath) ? settingsPath : void 0,
+    settings: s.keyHelper ? { ...claudeSettings ? readJson(claudeSettings) ?? {} : {}, apiKeyHelper: s.keyHelper } : claudeSettings,
     resume: s.resume ?? void 0,
     includePartialMessages: s.includePartialMessages,
     env: {
@@ -990,6 +1003,10 @@ ${config.append_system_prompt}`;
       CLAUDE_AGENT_SDK_CLIENT_APP: `cagent/${VERSION}`
     }
   };
+  if (s.keyHelper) {
+    delete options.env.ANTHROPIC_API_KEY;
+    options.env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS = KEY_HELPER_TTL_MS;
+  }
   if (append) options.systemPrompt = { type: "preset", preset: "claude_code", append };
   return options;
 }
@@ -1029,6 +1046,8 @@ var quiet = { message() {
 var AgentSession = class {
   config;
   apiKey;
+  /** Set when the session bills to the saved key: Claude gets it from this command, and a new saved key reaches it at once. */
+  keyHelper;
   model;
   agentName;
   cwd;
@@ -1062,6 +1081,7 @@ var AgentSession = class {
     const key = getApiKey(init.apiKey);
     if (!key) throw new MissingApiKeyError();
     this.apiKey = key;
+    this.keyHelper = usesSavedKey(init.apiKey) ? keyHelperCommand() : null;
     this.model = init.model || this.config.default_model;
     this.agentName = init.agentName || this.config.default_agent;
     this.cwd = resolve(init.cwd ?? process.cwd());
@@ -1080,6 +1100,7 @@ var AgentSession = class {
     const options = buildOptions({
       config: this.config,
       apiKey: this.apiKey,
+      keyHelper: this.keyHelper,
       model: this.model,
       agentName: this.agentName,
       cwd: this.cwd,
@@ -1116,6 +1137,26 @@ var AgentSession = class {
     const init = await q.initializationResult();
     this.commands = init.commands ?? [];
     this.models = init.models ?? [];
+    if (this.keyHelper && !this.watching) {
+      this.watching = (curr, prev) => {
+        if (curr.mtimeMs !== prev.mtimeMs) void this.savedKeyChanged();
+      };
+      watchFile(CONFIG_FILE, { interval: CONFIG_POLL_MS }, this.watching).unref();
+    }
+  }
+  watching = null;
+  /** The saved key changed (cagent auth login, AuraPod): Claude drops the key it holds and asks the helper again at its next request. */
+  async savedKeyChanged() {
+    if (!this.keyHelper) return;
+    const key = getSavedApiKey();
+    if (!key || key === this.apiKey) return;
+    this.apiKey = key;
+    try {
+      await this.q?.applyFlagSettings({ apiKeyHelper: this.keyHelper });
+    } catch (error) {
+      process.stderr.write(`cagent: could not hand Claude the new saved key: ${error instanceof Error ? error.message : error}
+`);
+    }
   }
   connectionLost(error) {
     this.q = null;
@@ -1250,6 +1291,8 @@ ${spec.prompt}
     this.suggestion = "";
   }
   close() {
+    if (this.watching) unwatchFile(CONFIG_FILE, this.watching);
+    this.watching = null;
     this.generation++;
     this.input.close();
     this.q?.close();
@@ -3703,6 +3746,14 @@ async function subcommand(name, args, f) {
         const source = process.env.ANTHROPIC_API_KEY ? "Environment (ANTHROPIC_API_KEY)" : config.anthropic_api_key ? `Config file (${CONFIG_FILE})` : "Not found";
         const key = getApiKey();
         console.log(table("Authentication Status", ["Setting", "Value"], [["API Key:", key ? maskApiKey(key) : chalk9.red("Not configured")], ["Key Source:", source], ["Isolated Config Dir:", config.claude_home]]));
+      } else if (action === "print-key") {
+        const key = getSavedApiKey();
+        if (key) process.stdout.write(`${key}
+`);
+        else {
+          process.stderr.write("no saved key\n");
+          process.exitCode = 1;
+        }
       } else if (action === "logout") {
         const config = loadConfig();
         config.anthropic_api_key = null;
