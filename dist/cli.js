@@ -142,7 +142,7 @@ import { createRequire } from "node:module";
 import { basename, extname, isAbsolute, relative, sep } from "node:path";
 import chalk from "chalk";
 import Table from "cli-table3";
-import { structuredPatch } from "diff";
+import { diffArrays, structuredPatch } from "diff";
 import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import stringWidth from "string-width";
@@ -246,42 +246,94 @@ function shownPath(path, cwd = process.cwd()) {
   const rel = relative(cwd, path);
   return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
-var ADDED = [chalk.bgRgb(2, 40, 0), chalk.rgb(80, 200, 80)];
-var REMOVED = [chalk.bgRgb(61, 1, 0), chalk.rgb(220, 90, 90)];
+var ADDED = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
+var REMOVED = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
+var CODE_TEXT = [248, 248, 242];
 var HUNK_BREAK = chalk.dim("...");
-function diffRows(hunks, width) {
+function diffRows(hunks, width, language = null) {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
   const number = (n2) => ` ${String(n2).padStart(digits)} `;
-  const row = ([bg, fg], n2, sign, body) => bg(fg(number(n2) + sign) + chalk.rgb(255, 255, 255)(body) + " ".repeat(Math.max(0, width - stringWidth(number(n2) + sign + body))));
+  const row = (colours, n2, sign, body, words) => {
+    const pieces = colours === ADDED ? codeSegments(body, language) : [[body, void 0]];
+    const pad = " ".repeat(Math.max(0, width - stringWidth(number(n2) + sign + body)));
+    return chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)(number(n2) + sign) + paint(pieces, words, colours.word) + pad);
+  };
   const lines = [];
   let added = 0;
   let removed = 0;
   for (const [i, hunk] of hunks.entries()) {
     if (i) lines.push(HUNK_BREAK);
+    const words = changedWords(hunk.lines);
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
-    for (const line of hunk.lines) {
+    for (const [k, line] of hunk.lines.entries()) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(row(REMOVED, oldLine++, "-", body));
+        lines.push(row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(row(ADDED, newLine++, "+", body));
+        lines.push(row(ADDED, newLine++, "+", body, words.get(k) ?? []));
       } else if (line[0] === " ") {
-        lines.push(chalk.dim(number(newLine++)) + ` ${body}`);
+        lines.push(chalk.dim(number(newLine++)) + ` ${language ? highlightLine(body, language) : body}`);
         oldLine++;
       }
     }
   }
   return { lines, added, removed };
 }
+function paint(pieces, words, word) {
+  let at2 = 0;
+  return pieces.map(([text2, colour]) => {
+    const fg = chalk.rgb(...colour ?? CODE_TEXT);
+    const cuts = [.../* @__PURE__ */ new Set([0, text2.length, ...words.flat().map((x) => x - at2).filter((x) => x > 0 && x < text2.length)])].sort((x, y) => x - y);
+    const painted = cuts.slice(1).map((end, c) => {
+      const part = fg(text2.slice(cuts[c], end));
+      return words.some(([s, e]) => at2 + cuts[c] >= s && at2 + cuts[c] < e) ? chalk.bgRgb(...word)(part) : part;
+    }).join("");
+    at2 += text2.length;
+    return painted;
+  }).join("");
+}
+function changedWords(lines) {
+  const words = /* @__PURE__ */ new Map();
+  for (let k = 0; k < lines.length; ) {
+    if (lines[k][0] !== "-") {
+      k++;
+      continue;
+    }
+    let minusEnd = k;
+    while (lines[minusEnd]?.[0] === "-") minusEnd++;
+    const plus = lines[minusEnd]?.[0] === "\\" ? minusEnd + 1 : minusEnd;
+    let plusEnd = plus;
+    while (lines[plusEnd]?.[0] === "+") plusEnd++;
+    for (let d = 0; d < Math.min(minusEnd - k, plusEnd - plus); d++) {
+      const [before, after] = wordDiff(lines[k + d].slice(1), lines[plus + d].slice(1));
+      words.set(k + d, before).set(plus + d, after);
+    }
+    k = plusEnd > plus ? plusEnd : minusEnd;
+  }
+  return words;
+}
+function wordDiff(before, after) {
+  const tokens = (line) => line.match(/[\p{L}\p{N}_]+|\s+|./gsu) ?? [];
+  const ranges = [[], []];
+  let [i, j, changed] = [0, 0, 0];
+  for (const part of diffArrays(tokens(before), tokens(after))) {
+    const size = part.value.join("").length;
+    if (part.removed) ranges[0].push([i, i += size]);
+    else if (part.added) ranges[1].push([j, j += size]);
+    else [i, j] = [i + size, j + size];
+    if (part.added || part.removed) changed += size;
+  }
+  return changed / (before.length + after.length || 1) > 0.4 ? [[], []] : ranges;
+}
 function patchOf(oldText, newText, firstLine = 1) {
   const shift = (n2) => n2 + firstLine - 1;
   return structuredPatch("a", "b", oldText, newText, "", "", { context: 3 }).hunks.map((h) => ({ ...h, oldStart: shift(h.oldStart), newStart: shift(h.newStart) }));
 }
-function editDiff(oldText, newText, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12) {
-  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
+function editDiff(oldText, newText, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12, language = null) {
+  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width, language);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`\u2026 +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
 }
@@ -324,26 +376,28 @@ function sniff(head) {
   return ["python", "ruby", "perl"].find((word) => first.includes(word)) ?? (first.includes("node") ? "javascript" : void 0);
 }
 function highlightLine(line, language) {
+  return codeSegments(line, language).map(([text2, colour]) => colour ? chalk.rgb(...colour)(text2) : text2).join("");
+}
+function codeSegments(line, language) {
   let root;
   try {
-    root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;
+    if (language) root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;
   } catch {
-    return line;
   }
-  const parts = [];
+  if (!root) return [[line, void 0]];
+  const pieces = [];
   const walk = (node, inherited) => {
     const scope = node.scope ?? inherited;
     for (const child of node.children) {
       if (typeof child !== "string") walk(child, scope);
       else {
         const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
-        const colour = key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]));
-        parts.push(colour ? chalk.rgb(...colour)(child) : child);
+        pieces.push([child, key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0])) || void 0]);
       }
     }
   };
   walk(root);
-  return parts.join("");
+  return pieces;
 }
 function lineOf(path, text2) {
   try {
@@ -1918,9 +1972,9 @@ function Written({ path, content }) {
     lines.length > shown.length ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: `     \u2026 +${lines.length - shown.length} lines` }) : null
   ] });
 }
-function Patched({ hunks }) {
+function Patched({ hunks, language }) {
   const { columns } = useWindowSize();
-  const { lines, added, removed } = diffRows(hunks, columns - 12);
+  const { lines, added, removed } = diffRows(hunks, columns - 12, language);
   return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
     /* @__PURE__ */ jsxs(Hanging, { children: [
       added ? /* @__PURE__ */ jsxs(Fragment, { children: [
@@ -1944,7 +1998,8 @@ function ResultLines({ entry }) {
   if (!result.isError && call.name === "Write" && (result.meta?.type === "create" || !patch)) return /* @__PURE__ */ jsx(Written, { path, content: String(call.args.content ?? "") });
   if (!result.isError && (call.name === "Write" || call.name === "Edit") && (patch || "old_string" in call.args)) {
     const after = String(call.args.new_string ?? "");
-    return /* @__PURE__ */ jsx(Patched, { hunks: patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after)) });
+    const language = codeLanguage(path, String(result.meta?.originalFile ?? call.args.content ?? ""));
+    return /* @__PURE__ */ jsx(Patched, { hunks: patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after)), language });
   }
   const lines = resultPreview(call.name, result.text, result.isError);
   return /* @__PURE__ */ jsx(Hanging, { color: result.isError ? theme.error : void 0, dim: !result.isError, children: lines.join("\n") });
@@ -2123,7 +2178,7 @@ function Details({ name, input }) {
   }
   if (name === "Edit" && input.file_path) {
     const before = String(input.old_string ?? "");
-    const { lines } = editDiff(before, String(input.new_string ?? ""), 20, lineOf(String(input.file_path), before));
+    const { lines } = editDiff(before, String(input.new_string ?? ""), 20, lineOf(String(input.file_path), before), void 0, codeLanguage(String(input.file_path)));
     return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", paddingLeft: 2, children: [
       /* @__PURE__ */ jsx3(Text3, { bold: true, children: String(input.file_path) }),
       lines.map((line, i) => /* @__PURE__ */ jsx3(Text3, { wrap: "truncate-end", children: line }, i))

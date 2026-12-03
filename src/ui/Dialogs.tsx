@@ -3,7 +3,7 @@
 import { Box, Text, useAnimation, useInput } from "ink";
 import React, { useState } from "react";
 import type { PermissionChoice, PermissionRequest } from "../permissions.ts";
-import { editDiff, lineOf, shortCount } from "../render.ts";
+import { codeLanguage, editDiff, lineOf, shortCount } from "../render.ts";
 import { duration, tailFile, taskLabel, type Task, type Tasks } from "../tasks.ts";
 import { plural } from "./ItemView.tsx";
 import { Select, type Option } from "./Select.tsx";
@@ -30,7 +30,7 @@ function Details({ name, input }: { name: string; input: Record<string, any> }) 
   }
   if (name === "Edit" && input.file_path) {
     const before = String(input.old_string ?? "");
-    const { lines } = editDiff(before, String(input.new_string ?? ""), 20, lineOf(String(input.file_path), before));
+    const { lines } = editDiff(before, String(input.new_string ?? ""), 20, lineOf(String(input.file_path), before), undefined, codeLanguage(String(input.file_path)));
     return (
       <Box flexDirection="column" paddingLeft={2}>
         <Text bold>{String(input.file_path)}</Text>

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { basename, extname, isAbsolute, relative, sep } from "node:path";
 import chalk, { type ChalkInstance } from "chalk";
 import Table from "cli-table3";
-import { structuredPatch } from "diff";
+import { diffArrays, structuredPatch } from "diff";
 import type { HLJSApi } from "highlight.js";
 import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
@@ -138,41 +138,111 @@ export function shownPath(path: string, cwd = process.cwd()): string {
 /** A hunk of a unified diff, as the CLI sends it in an Edit or Write result (`structuredPatch`). */
 export type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
-// Claude Code's dark diff colours: the row, then its line number and sign.
-const ADDED = [chalk.bgRgb(2, 40, 0), chalk.rgb(80, 200, 80)] as const;
-const REMOVED = [chalk.bgRgb(61, 1, 0), chalk.rgb(220, 90, 90)] as const;
+type Rgb = readonly [number, number, number];
+// Claude Code's dark diff colours: the row, a changed word on it, and the line number and sign.
+type DiffColours = { row: Rgb; word: Rgb; mark: Rgb };
+const ADDED: DiffColours = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
+const REMOVED: DiffColours = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
+/** Plain code on a coloured row; elsewhere plain code keeps the terminal's colour. */
+const CODE_TEXT: Rgb = [248, 248, 242];
 /** Claude Code's line between two hunks, drawn from the left edge. */
 export const HUNK_BREAK = chalk.dim("...");
 
-/** A patch as Claude Code draws it: context with a dim line number; an added or removed line on a green or red row
- * `width` cells wide, its number and sign in a brighter green or red; HUNK_BREAK between hunks. Also the counts. */
-export function diffRows(hunks: Hunk[], width: number): { lines: string[]; added: number; removed: number } {
+/** A patch as Claude Code draws it: context with a dim line number and its code's colours; a removed line as plain text on a
+ * red row, an added one in its code's colours on a green row, each `width` cells wide with its number and sign brighter, and
+ * the words that changed between a removed line and the added line paired with it on a brighter red or green. HUNK_BREAK
+ * between hunks. Also the counts. */
+export function diffRows(hunks: Hunk[], width: number, language: string | null = null): { lines: string[]; added: number; removed: number } {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
   const number = (n: number) => ` ${String(n).padStart(digits)} `;
-  const row = ([bg, fg]: typeof ADDED, n: number, sign: string, body: string) =>
-    bg(fg(number(n) + sign) + chalk.rgb(255, 255, 255)(body) + " ".repeat(Math.max(0, width - stringWidth(number(n) + sign + body))));
+  const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][]) => {
+    const pieces: [string, Rgb | undefined][] = colours === ADDED ? codeSegments(body, language) : [[body, undefined]];
+    const pad = " ".repeat(Math.max(0, width - stringWidth(number(n) + sign + body)));
+    return chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)(number(n) + sign) + paint(pieces, words, colours.word) + pad);
+  };
   const lines: string[] = [];
   let added = 0;
   let removed = 0;
   for (const [i, hunk] of hunks.entries()) {
     if (i) lines.push(HUNK_BREAK);
+    const words = changedWords(hunk.lines);
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
-    for (const line of hunk.lines) {
+    for (const [k, line] of hunk.lines.entries()) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(row(REMOVED, oldLine++, "-", body));
+        lines.push(row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(row(ADDED, newLine++, "+", body));
+        lines.push(row(ADDED, newLine++, "+", body, words.get(k) ?? []));
       } else if (line[0] === " ") {
-        lines.push(chalk.dim(number(newLine++)) + ` ${body}`);
+        lines.push(chalk.dim(number(newLine++)) + ` ${language ? highlightLine(body, language) : body}`);
         oldLine++;
       } // "\ No newline at end of file" is not a line of the file
     }
   }
   return { lines, added, removed };
+}
+
+/** Code pieces in their colours (plain ones in CODE_TEXT), on a brighter background where they fall in a changed word. */
+function paint(pieces: [string, Rgb | undefined][], words: [number, number][], word: Rgb): string {
+  let at = 0;
+  return pieces
+    .map(([text, colour]) => {
+      const fg = chalk.rgb(...(colour ?? CODE_TEXT));
+      // Cut the piece where a changed word starts or ends.
+      const cuts = [...new Set([0, text.length, ...words.flat().map((x) => x - at).filter((x) => x > 0 && x < text.length)])].sort((x, y) => x - y);
+      const painted = cuts
+        .slice(1)
+        .map((end, c) => {
+          const part = fg(text.slice(cuts[c], end));
+          return words.some(([s, e]) => at + cuts[c]! >= s && at + cuts[c]! < e) ? chalk.bgRgb(...word)(part) : part;
+        })
+        .join("");
+      at += text.length;
+      return painted;
+    })
+    .join("");
+}
+
+/** Claude Code's changed words in a hunk: each run of removed lines is paired, line by line, with the added lines right after it,
+ * and each pair is diffed by word. Character ranges by line index; none for a pair that differs by more than 40%. */
+function changedWords(lines: string[]): Map<number, [number, number][]> {
+  const words = new Map<number, [number, number][]>();
+  for (let k = 0; k < lines.length; ) {
+    if (lines[k]![0] !== "-") {
+      k++;
+      continue;
+    }
+    let minusEnd = k;
+    while (lines[minusEnd]?.[0] === "-") minusEnd++;
+    const plus = lines[minusEnd]?.[0] === "\\" ? minusEnd + 1 : minusEnd;
+    let plusEnd = plus;
+    while (lines[plusEnd]?.[0] === "+") plusEnd++;
+    for (let d = 0; d < Math.min(minusEnd - k, plusEnd - plus); d++) {
+      const [before, after] = wordDiff(lines[k + d]!.slice(1), lines[plus + d]!.slice(1));
+      words.set(k + d, before).set(plus + d, after);
+    }
+    k = plusEnd > plus ? plusEnd : minusEnd;
+  }
+  return words;
+}
+
+/** The character ranges that differ between two lines, by Claude Code's words (letters and digits, runs of space, any other
+ * character); none when more than 40% of the characters changed. */
+function wordDiff(before: string, after: string): [[number, number][], [number, number][]] {
+  const tokens = (line: string) => line.match(/[\p{L}\p{N}_]+|\s+|./gsu) ?? [];
+  const ranges: [[number, number][], [number, number][]] = [[], []];
+  let [i, j, changed] = [0, 0, 0];
+  for (const part of diffArrays(tokens(before), tokens(after))) {
+    const size = part.value.join("").length;
+    if (part.removed) ranges[0].push([i, (i += size)]);
+    else if (part.added) ranges[1].push([j, (j += size)]);
+    else [i, j] = [i + size, j + size];
+    if (part.added || part.removed) changed += size;
+  }
+  return changed / (before.length + after.length || 1) > 0.4 ? [[], []] : ranges;
 }
 
 /** An edit of a snippet as diff hunks with Claude Code's 3 lines of context, numbered from the snippet's line in its file. */
@@ -182,8 +252,8 @@ export function patchOf(oldText: string, newText: string, firstLine = 1): Hunk[]
 }
 
 /** An edit as Claude Code's diff rows, at most `limit` of them, plus its counts. */
-export function editDiff(oldText: string, newText: string, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12): { lines: string[]; added: number; removed: number } {
-  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
+export function editDiff(oldText: string, newText: string, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12, language: string | null = null): { lines: string[]; added: number; removed: number } {
+  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width, language);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`… +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
 }
@@ -193,7 +263,7 @@ let hljs: HLJSApi | undefined;
 const highlighter = () => (hljs ??= createRequire(import.meta.url)("highlight.js") as HLJSApi);
 
 // Claude Code's dark code colours (Monokai Extended) by highlight.js scope; any other text keeps the terminal's colour, as there.
-const CODE_COLOURS = new Map<string, readonly [number, number, number]>([
+const CODE_COLOURS = new Map<string, Rgb>([
   ["keyword", [249, 38, 114]],
   ["operator", [249, 38, 114]],
   ["_storage", [102, 217, 239]],
@@ -237,26 +307,31 @@ function sniff(head: string): string | undefined {
 
 /** One line of code in Claude Code's colours. Each line is highlighted on its own, as Claude Code does. */
 export function highlightLine(line: string, language: string): string {
+  return codeSegments(line, language)
+    .map(([text, colour]) => (colour ? chalk.rgb(...colour)(text) : text))
+    .join("");
+}
+
+/** A line of code cut where its colour changes, each piece with Claude Code's colour for it or none for plain text. */
+function codeSegments(line: string, language: string | null): [string, Rgb | undefined][] {
   let root: any;
   try {
-    root = (highlighter().highlight(line, { language, ignoreIllegals: true }) as any)._emitter.rootNode; // the token tree; highlight.js only exposes it here
-  } catch {
-    return line;
-  }
-  const parts: string[] = [];
+    if (language) root = (highlighter().highlight(line, { language, ignoreIllegals: true }) as any)._emitter.rootNode; // the token tree; highlight.js only exposes it here
+  } catch {}
+  if (!root) return [[line, undefined]];
+  const pieces: [string, Rgb | undefined][] = [];
   const walk = (node: any, inherited?: string) => {
     const scope: string | undefined = node.scope ?? inherited;
     for (const child of node.children) {
       if (typeof child !== "string") walk(child, scope);
       else {
         const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
-        const colour = key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]!));
-        parts.push(colour ? chalk.rgb(...colour)(child) : child);
+        pieces.push([child, (key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]!))) || undefined]);
       }
     }
   };
   walk(root);
-  return parts.join("");
+  return pieces;
 }
 
 /** The line where text starts in a file, so a diff of an edited snippet shows the file's line numbers; 1 when unknown. */

@@ -38,6 +38,28 @@ describe("diffRows", () => {
     expect(lines[5]).toBe(HUNK_BREAK);
   });
 
+  test("colours rows as Claude Code does: code colours on context and added lines, changed words brighter when lines are alike", () => {
+    const level = chalk.level;
+    chalk.level = 3; // tests have no terminal, so no colours otherwise
+    try {
+      const hunk = (lines: string[]) => [{ oldStart: 1, oldLines: 4, newStart: 1, newLines: 4, lines }];
+      const [context, minus, plus] = diffRows(hunk([" // sum helpers", "-  let sum = 0;", "+  let sum = 10; // start", "   return sum;"]), 40, "ts").lines as [string, string, string];
+      expect(context).toContain("\x1b[38;2;117;113;94m// sum helpers"); // a comment, as in a Write's preview
+      expect(minus).toContain("\x1b[48;2;61;1;0m"); // the red row
+      expect(minus).toContain("\x1b[38;2;248;248;242m  let sum = "); // a removed line stays plain
+      expect(minus).toContain("\x1b[48;2;92;2;0m\x1b[38;2;248;248;242m0"); // its changed word, brighter
+      expect(plus).toContain("\x1b[38;2;102;217;239mlet"); // an added line has its code's colours
+      expect(plus).toContain("\x1b[48;2;4;71;0m\x1b[38;2;190;132;255m10"); // and its changed words brighter
+      expect(plus).toContain("\x1b[48;2;4;71;0m\x1b[38;2;117;113;94m// start");
+      expect(stripVTControlCharacters(plus)).toBe(" 2 +  let sum = 10; // start".padEnd(40));
+      const unlike = diffRows(hunk(["-a = 1", "+completely = different(stuff)"]), 40, "ts").lines.join("");
+      expect(unlike).not.toContain("\x1b[48;2;92;2;0m"); // over 40% changed: no words picked out
+      expect(unlike).not.toContain("\x1b[48;2;4;71;0m");
+    } finally {
+      chalk.level = level;
+    }
+  });
+
   test("an edit's snippets become hunks numbered from where they sit in the file", () => {
     expect(patchOf("a\nb\n", "a\nB\n", 7)).toMatchObject([{ oldStart: 7, newStart: 7, lines: [" a", "-b", "+B"] }]);
   });

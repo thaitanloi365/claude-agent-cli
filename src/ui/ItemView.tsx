@@ -173,10 +173,10 @@ function Written({ path, content }: { path: string; content: string }) {
   );
 }
 
-/** A changed file as Claude Code shows it: "Added 2 lines, removed 1 line", then the diff with 3 lines of context. */
-function Patched({ hunks }: { hunks: Hunk[] }) {
+/** A changed file as Claude Code shows it: "Added 2 lines, removed 1 line", then the diff with 3 lines of context, coloured. */
+function Patched({ hunks, language }: { hunks: Hunk[]; language: string | null }) {
   const { columns } = useWindowSize();
-  const { lines, added, removed } = diffRows(hunks, columns - 12);
+  const { lines, added, removed } = diffRows(hunks, columns - 12, language);
   return (
     <Box flexDirection="column">
       <Hanging>
@@ -202,7 +202,8 @@ function ResultLines({ entry }: { entry: ToolEntry }) {
   if (!result.isError && call.name === "Write" && (result.meta?.type === "create" || !patch)) return <Written path={path} content={String(call.args.content ?? "")} />;
   if (!result.isError && (call.name === "Write" || call.name === "Edit") && (patch || "old_string" in call.args)) {
     const after = String(call.args.new_string ?? "");
-    return <Patched hunks={patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after))} />;
+    const language = codeLanguage(path, String(result.meta?.originalFile ?? call.args.content ?? ""));
+    return <Patched hunks={patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after))} language={language} />;
   }
   const lines = resultPreview(call.name, result.text, result.isError);
   return (
