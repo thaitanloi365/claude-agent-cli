@@ -139,9 +139,41 @@ export function shownPath(path: string, cwd = process.cwd()): string {
 export type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
 type Rgb = readonly [number, number, number];
+/** A colour for code and diffs: RGB, or a 256-colour index where Claude Code names one for 256-colour terminals. */
+type Colour = Rgb | number;
+const CUBE = [0, 95, 135, 175, 215, 255];
+
+/** Claude Code's 256-colour pick for an RGB colour: the nearer of xterm's 6×6×6 cube and its grey ramp. chalk rounds
+ * differently (Claude Code's keyword pink is 197, chalk's 204), so code and diffs convert with this. */
+function to256([r, g, b]: Rgb): number {
+  const step = (x: number) => (x < 48 ? 0 : x < 115 ? 1 : x < 155 ? 2 : x < 195 ? 3 : x < 235 ? 4 : 5);
+  const [sr, sg, sb] = [step(r), step(g), step(b)];
+  const cube = 16 + 36 * sr + 6 * sg + sb;
+  const mean = Math.round((r + g + b) / 3);
+  if (mean < 5) return 16;
+  if (mean > 244 && sr === sg && sg === sb) return cube;
+  const shade = Math.max(0, Math.min(23, Math.round((mean - 8) / 10)));
+  const grey = 8 + shade * 10;
+  const far = (x: number, y: number, z: number) => (r - x) ** 2 + (g - y) ** 2 + (b - z) ** 2;
+  return far(grey, grey, grey) < far(CUBE[sr]!, CUBE[sg]!, CUBE[sb]!) ? 232 + shade : cube;
+}
+
+/** Text in a colour as Claude Code writes it: 24-bit where the terminal has it, else Claude Code's 256-colour pick. */
+function fg(colour: Colour) {
+  if (typeof colour === "number") return chalk.ansi256(colour);
+  return chalk.level >= 3 ? chalk.rgb(...colour) : chalk.ansi256(to256(colour));
+}
+
+/** A background, as fg. */
+function bg(colour: Colour) {
+  if (typeof colour === "number") return chalk.bgAnsi256(colour);
+  return chalk.level >= 3 ? chalk.bgRgb(...colour) : chalk.bgAnsi256(to256(colour));
+}
 // Claude Code's dark diff colours: the row, a changed word on it, and the line number and sign.
-type DiffColours = { row: Rgb; word: Rgb; mark: Rgb };
+type DiffColours = { row: Colour; word: Colour; mark: Colour };
 const ADDED: DiffColours = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
+// Claude Code's own picks for an added row on a 256-colour terminal, where both its greens would round to 22.
+const ADDED_256: DiffColours = { row: 22, word: 28, mark: [80, 200, 80] };
 const REMOVED: DiffColours = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
 /** Plain code on a coloured row; elsewhere plain code keeps the terminal's colour. */
 const CODE_TEXT: Rgb = [248, 248, 242];
@@ -158,10 +190,12 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
   const blank = " ".repeat(digits + 2);
   const room = Math.max(1, width - digits - 3); // the code's columns: the row less its number and sign
   const wrap = (code: string) => wrapCode(code, room);
-  const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][]) => {
-    const pieces: [string, Rgb | undefined][] = colours === ADDED ? codeSegments(body, language) : [[body, undefined]];
+  const deep = chalk.level >= 3; // 24-bit colour; else Claude Code's 256-colour picks for added rows
+  // A removed line is plain text; an added one has its code's colours, lighter ones on a 256-colour green.
+  const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][], code?: Map<string, Colour>) => {
+    const pieces: [string, Colour | undefined][] = code ? codeSegments(body, language, code) : [[body, undefined]];
     return wrap(paint(pieces, words, colours.word)).map((code, i) =>
-      chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)((i ? blank : number(n)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code)))),
+      bg(colours.row)(fg(colours.mark)((i ? blank : number(n)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code)))),
     );
   };
   const lines: string[] = [];
@@ -180,7 +214,7 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
         lines.push(...row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(...row(ADDED, newLine++, "+", body, words.get(k) ?? []));
+        lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
       } else if (line[0] === " ") {
         const n = newLine++;
         lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i) => chalk.dim(i ? blank : number(n)) + ` ${code}`));
@@ -247,18 +281,18 @@ export function previewRows(path: string, content: string, width: number): { row
 }
 
 /** Code pieces in their colours (plain ones in CODE_TEXT), on a brighter background where they fall in a changed word. */
-function paint(pieces: [string, Rgb | undefined][], words: [number, number][], word: Rgb): string {
+function paint(pieces: [string, Colour | undefined][], words: [number, number][], word: Colour): string {
   let at = 0;
   return pieces
     .map(([text, colour]) => {
-      const fg = chalk.rgb(...(colour ?? CODE_TEXT));
+      const ink = fg(colour ?? CODE_TEXT);
       // Cut the piece where a changed word starts or ends.
       const cuts = [...new Set([0, text.length, ...words.flat().map((x) => x - at).filter((x) => x > 0 && x < text.length)])].sort((x, y) => x - y);
       const painted = cuts
         .slice(1)
         .map((end, c) => {
-          const part = fg(text.slice(cuts[c], end));
-          return words.some(([s, e]) => at + cuts[c]! >= s && at + cuts[c]! < e) ? chalk.bgRgb(...word)(part) : part;
+          const part = ink(text.slice(cuts[c], end));
+          return words.some(([s, e]) => at + cuts[c]! >= s && at + cuts[c]! < e) ? bg(word)(part) : part;
         })
         .join("");
       at += text.length;
@@ -324,7 +358,7 @@ let hljs: HLJSApi | undefined;
 const highlighter = () => (hljs ??= createRequire(import.meta.url)("highlight.js") as HLJSApi);
 
 // Claude Code's dark code colours (Monokai Extended) by highlight.js scope; any other text keeps the terminal's colour, as there.
-const CODE_COLOURS = new Map<string, Rgb>([
+const CODE_COLOURS = new Map<string, Colour>([
   ["keyword", [249, 38, 114]],
   ["operator", [249, 38, 114]],
   ["_storage", [102, 217, 239]],
@@ -341,6 +375,18 @@ const CODE_COLOURS = new Map<string, Rgb>([
   ["params", [253, 151, 31]],
   ["comment", [117, 113, 94]],
   ["meta", [117, 113, 94]],
+]);
+// Claude Code's lighter picks for code on an added row when the terminal has only 256 colours.
+const ADDED_CODE_256 = new Map<string, Colour>([
+  ...CODE_COLOURS,
+  ["keyword", 218],
+  ["operator", 218],
+  ["literal", 183],
+  ["number", 183],
+  ["symbol", 183],
+  ["params", 215],
+  ["comment", 250],
+  ["meta", 250],
 ]);
 /** Keywords that declare something: Claude Code colours them apart from the rest. */
 const STORAGE = new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
@@ -369,25 +415,25 @@ function sniff(head: string): string | undefined {
 /** One line of code in Claude Code's colours. Each line is highlighted on its own, as Claude Code does. */
 export function highlightLine(line: string, language: string): string {
   return codeSegments(line, language)
-    .map(([text, colour]) => (colour ? chalk.rgb(...colour)(text) : text))
+    .map(([text, colour]) => (colour ? fg(colour)(text) : text))
     .join("");
 }
 
 /** A line of code cut where its colour changes, each piece with Claude Code's colour for it or none for plain text. */
-function codeSegments(line: string, language: string | null): [string, Rgb | undefined][] {
+function codeSegments(line: string, language: string | null, colours = CODE_COLOURS): [string, Colour | undefined][] {
   let root: any;
   try {
     if (language) root = (highlighter().highlight(line, { language, ignoreIllegals: true }) as any)._emitter.rootNode; // the token tree; highlight.js only exposes it here
   } catch {}
   if (!root) return [[line, undefined]];
-  const pieces: [string, Rgb | undefined][] = [];
+  const pieces: [string, Colour | undefined][] = [];
   const walk = (node: any, inherited?: string) => {
     const scope: string | undefined = node.scope ?? inherited;
     for (const child of node.children) {
       if (typeof child !== "string") walk(child, scope);
       else {
         const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
-        pieces.push([child, (key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0]!))) || undefined]);
+        pieces.push([child, (key && (colours.get(key) ?? colours.get(key.split(".")[0]!))) || undefined]);
       }
     }
   };

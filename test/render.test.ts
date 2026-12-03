@@ -60,6 +60,28 @@ describe("diffRows", () => {
     }
   });
 
+  test("on a 256-colour terminal it writes Claude Code's own codes: its conversion, and a lighter added row on 22 and 28", () => {
+    const level = chalk.level;
+    chalk.level = 2;
+    try {
+      const hunk = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" export const a = 1; // x", "-  let sum = 0;", "+  let sum = 10; // start"] }];
+      const [context, minus, plus] = diffRows(hunk, 40, "ts").lines as [string, string, string];
+      // The codes Claude Code wrote for these in tmux, where chalk's rounding would give 204, 117 and others.
+      expect(context).toContain("\x1b[38;5;197mexport");
+      expect(context).toContain("\x1b[38;5;81mconst");
+      expect(context).toContain("\x1b[38;5;242m// x");
+      expect(minus).toContain("\x1b[48;5;52m\x1b[38;5;167m 2 -");
+      expect(minus).toContain("\x1b[38;5;231m  let sum = ");
+      expect(plus).toContain("\x1b[48;5;22m\x1b[38;5;77m 2 +");
+      expect(plus).toContain("\x1b[38;5;81mlet"); // a declaration keeps its colour
+      expect(plus).toContain("\x1b[48;5;28m\x1b[38;5;183m10"); // a changed word on 28, a number lighter
+      expect(plus).toContain("\x1b[48;5;28m\x1b[38;5;250m// start"); // and a comment lighter
+      expect(highlightLine("const a = 1;", "ts")).toContain("\x1b[38;5;81mconst"); // previews convert the same way
+    } finally {
+      chalk.level = level;
+    }
+  });
+
   test("a line too long for its row wraps at the last column, as Claude Code does: mid-word, the sign again, no number", () => {
     const long = 'export const message = "a much longer message that will need to wrap across several rows of the diff view here";';
     const hunk = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [` ${long.slice(0, 50)}`, `+${long}`] }];

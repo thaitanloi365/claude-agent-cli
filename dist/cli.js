@@ -246,7 +246,29 @@ function shownPath(path, cwd = process.cwd()) {
   const rel = relative(cwd, path);
   return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
+var CUBE = [0, 95, 135, 175, 215, 255];
+function to256([r, g, b]) {
+  const step = (x) => x < 48 ? 0 : x < 115 ? 1 : x < 155 ? 2 : x < 195 ? 3 : x < 235 ? 4 : 5;
+  const [sr, sg, sb] = [step(r), step(g), step(b)];
+  const cube = 16 + 36 * sr + 6 * sg + sb;
+  const mean = Math.round((r + g + b) / 3);
+  if (mean < 5) return 16;
+  if (mean > 244 && sr === sg && sg === sb) return cube;
+  const shade = Math.max(0, Math.min(23, Math.round((mean - 8) / 10)));
+  const grey = 8 + shade * 10;
+  const far = (x, y, z) => (r - x) ** 2 + (g - y) ** 2 + (b - z) ** 2;
+  return far(grey, grey, grey) < far(CUBE[sr], CUBE[sg], CUBE[sb]) ? 232 + shade : cube;
+}
+function fg(colour) {
+  if (typeof colour === "number") return chalk.ansi256(colour);
+  return chalk.level >= 3 ? chalk.rgb(...colour) : chalk.ansi256(to256(colour));
+}
+function bg(colour) {
+  if (typeof colour === "number") return chalk.bgAnsi256(colour);
+  return chalk.level >= 3 ? chalk.bgRgb(...colour) : chalk.bgAnsi256(to256(colour));
+}
 var ADDED = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
+var ADDED_256 = { row: 22, word: 28, mark: [80, 200, 80] };
 var REMOVED = { row: [61, 1, 0], word: [92, 2, 0], mark: [220, 90, 90] };
 var CODE_TEXT = [248, 248, 242];
 var HUNK_BREAK = chalk.dim("...");
@@ -256,10 +278,11 @@ function diffRows(hunks, width, language = null) {
   const blank = " ".repeat(digits + 2);
   const room = Math.max(1, width - digits - 3);
   const wrap = (code) => wrapCode(code, room);
-  const row = (colours, n2, sign, body, words) => {
-    const pieces = colours === ADDED ? codeSegments(body, language) : [[body, void 0]];
+  const deep = chalk.level >= 3;
+  const row = (colours, n2, sign, body, words, code) => {
+    const pieces = code ? codeSegments(body, language, code) : [[body, void 0]];
     return wrap(paint(pieces, words, colours.word)).map(
-      (code, i) => chalk.bgRgb(...colours.row)(chalk.rgb(...colours.mark)((i ? blank : number(n2)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code))))
+      (code2, i) => bg(colours.row)(fg(colours.mark)((i ? blank : number(n2)) + sign) + code2 + " ".repeat(Math.max(0, room - stringWidth(code2))))
     );
   };
   const lines = [];
@@ -278,7 +301,7 @@ function diffRows(hunks, width, language = null) {
         lines.push(...row(REMOVED, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
-        lines.push(...row(ADDED, newLine++, "+", body, words.get(k) ?? []));
+        lines.push(...row(deep ? ADDED : ADDED_256, newLine++, "+", body, words.get(k) ?? [], deep ? CODE_COLOURS : ADDED_CODE_256));
       } else if (line[0] === " ") {
         const n2 = newLine++;
         lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code2}`));
@@ -335,11 +358,11 @@ function previewRows(path, content, width) {
 function paint(pieces, words, word) {
   let at2 = 0;
   return pieces.map(([text2, colour]) => {
-    const fg = chalk.rgb(...colour ?? CODE_TEXT);
+    const ink = fg(colour ?? CODE_TEXT);
     const cuts = [.../* @__PURE__ */ new Set([0, text2.length, ...words.flat().map((x) => x - at2).filter((x) => x > 0 && x < text2.length)])].sort((x, y) => x - y);
     const painted = cuts.slice(1).map((end, c) => {
-      const part = fg(text2.slice(cuts[c], end));
-      return words.some(([s, e]) => at2 + cuts[c] >= s && at2 + cuts[c] < e) ? chalk.bgRgb(...word)(part) : part;
+      const part = ink(text2.slice(cuts[c], end));
+      return words.some(([s, e]) => at2 + cuts[c] >= s && at2 + cuts[c] < e) ? bg(word)(part) : part;
     }).join("");
     at2 += text2.length;
     return painted;
@@ -407,6 +430,17 @@ var CODE_COLOURS = /* @__PURE__ */ new Map([
   ["comment", [117, 113, 94]],
   ["meta", [117, 113, 94]]
 ]);
+var ADDED_CODE_256 = new Map([
+  ...CODE_COLOURS,
+  ["keyword", 218],
+  ["operator", 218],
+  ["literal", 183],
+  ["number", 183],
+  ["symbol", 183],
+  ["params", 215],
+  ["comment", 250],
+  ["meta", 250]
+]);
 var STORAGE = /* @__PURE__ */ new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
 var BY_NAME = /* @__PURE__ */ new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
 function codeLanguage(path, content = "") {
@@ -426,9 +460,9 @@ function sniff(head) {
   return ["python", "ruby", "perl"].find((word) => first.includes(word)) ?? (first.includes("node") ? "javascript" : void 0);
 }
 function highlightLine(line, language) {
-  return codeSegments(line, language).map(([text2, colour]) => colour ? chalk.rgb(...colour)(text2) : text2).join("");
+  return codeSegments(line, language).map(([text2, colour]) => colour ? fg(colour)(text2) : text2).join("");
 }
-function codeSegments(line, language) {
+function codeSegments(line, language, colours = CODE_COLOURS) {
   let root;
   try {
     if (language) root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;
@@ -442,7 +476,7 @@ function codeSegments(line, language) {
       if (typeof child !== "string") walk(child, scope);
       else {
         const key = scope === "keyword" && STORAGE.has(child.trim()) ? "_storage" : scope;
-        pieces.push([child, key && (CODE_COLOURS.get(key) ?? CODE_COLOURS.get(key.split(".")[0])) || void 0]);
+        pieces.push([child, key && (colours.get(key) ?? colours.get(key.split(".")[0])) || void 0]);
       }
     }
   };
