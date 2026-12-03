@@ -12,8 +12,9 @@ import {
   type SDKUserMessage,
   type SlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync, unwatchFile, watchFile, type Stats } from "node:fs";
-import { resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, renameSync, statSync, unwatchFile, watchFile, writeFileSync, type Stats } from "node:fs";
+import { join, resolve } from "node:path";
 import { CONFIG_FILE, getApiKey, getSavedApiKey, loadConfig, promptSuggestionsEnabled, readJson, resolveModelName, usesSavedKey, type CagentConfig } from "./config.ts";
 import { getActiveMcpServers } from "./mcp.ts";
 import { asPermissionMode, createPermissionCallback, normalizePermissionMode, type Ask } from "./permissions.ts";
@@ -49,9 +50,44 @@ const KEY_HELPER_TTL_MS = "60000";
 
 const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-/** Claude's apiKeyHelper for a session on the saved key: this cagent printing it (`auth print-key`), so a new saved key needs no restart. */
-export function keyHelperCommand(): string {
-  return `${shellQuote(process.execPath)} ${shellQuote(resolve(process.argv[1] ?? ""))} auth print-key`;
+/**
+ * Claude's apiKeyHelper for a session on the saved key: this cagent printing it (`auth print-key`), so a new saved key needs no restart.
+ * The entry runs alone when it can (dist/cli.js behind /opt/homebrew/bin/cagent finds node by its shebang, so a Node upgrade can't break it); a source file needs the runtime.
+ */
+export function keyHelperCommand(entry = process.argv[1] ?? "", runtime = process.execPath): string {
+  const script = resolve(entry);
+  const alone = !/\.(ts|tsx|mts)$/.test(script) && runsAlone(script);
+  return alone ? `${shellQuote(script)} auth print-key` : `${shellQuote(runtime)} ${shellQuote(script)} auth print-key`;
+}
+
+function runsAlone(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** True when `helper` prints `key`: Claude drops the key it holds before it asks, so a helper that fails would leave it none. */
+function helperPrints(helper: string, key: string): Promise<boolean> {
+  return new Promise((done) =>
+    execFile("/bin/sh", ["-c", helper], { timeout: 10_000 }, (error, stdout) => done(!error && String(stdout).trim() === key)),
+  );
+}
+
+/**
+ * Claude Code's settings (when cagent reuses them) plus the helper, in an owner-only file under cagent's Claude home: a path, since the
+ * SDK puts a settings object on claude's command line, where `ps` shows it (settings can hold MCP servers' tokens).
+ */
+function writeFlagSettings(config: CagentConfig, claudeSettings: string | undefined, helper: string): string {
+  mkdirSync(config.claude_home, { recursive: true });
+  const path = join(config.claude_home, "flag-settings.json");
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ ...(claudeSettings ? (readJson(claudeSettings) ?? {}) : {}), apiKeyHelper: helper }), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path);
+  return path;
 }
 
 export type SessionSettings = {
@@ -110,7 +146,7 @@ export function buildOptions(s: SessionSettings): Options {
     mcpServers: { ...getActiveMcpServers(s.mcpFilter, s.cwd), "cagent-system-tools": createInprocessMcpServer(s.cwd) } as Options["mcpServers"],
     skills,
     settingSources: ["user", "project", "local"],
-    settings: s.keyHelper ? { ...(claudeSettings ? (readJson(claudeSettings) ?? {}) : {}), apiKeyHelper: s.keyHelper } : claudeSettings,
+    settings: s.keyHelper ? writeFlagSettings(config, claudeSettings, s.keyHelper) : claudeSettings,
     resume: s.resume ?? undefined,
     includePartialMessages: s.includePartialMessages,
     env: {
@@ -196,6 +232,8 @@ export class AgentSession {
   apiKey: string;
   /** Set when the session bills to the saved key: Claude gets it from this command, and a new saved key reaches it at once. */
   keyHelper: string | null;
+  /** The running Claude asks keyHelper for its key (false: it was given apiKey, as when the saved key was gone at its start). */
+  private onHelper = false;
   model: string;
   agentName: string;
   cwd: string;
@@ -246,10 +284,14 @@ export class AgentSession {
   }
 
   async start(): Promise<void> {
+    // On the saved key only while the helper prints it; else the key this session already holds, never none.
+    const saved = this.keyHelper ? getSavedApiKey() : null;
+    this.onHelper = saved !== null && (await helperPrints(this.keyHelper!, saved));
+    if (this.onHelper) this.apiKey = saved!;
     const options = buildOptions({
       config: this.config,
       apiKey: this.apiKey,
-      keyHelper: this.keyHelper,
+      keyHelper: this.onHelper ? this.keyHelper : null,
       model: this.model,
       agentName: this.agentName,
       cwd: this.cwd,
@@ -288,7 +330,7 @@ export class AgentSession {
     const init = await q.initializationResult();
     this.commands = init.commands ?? [];
     this.models = init.models ?? [];
-    if (this.keyHelper && !this.watching) {
+    if (this.onHelper && !this.watching) {
       this.watching = (curr: Stats, prev: Stats) => {
         if (curr.mtimeMs !== prev.mtimeMs) void this.savedKeyChanged();
       };
@@ -301,9 +343,13 @@ export class AgentSession {
 
   /** The saved key changed (cagent auth login, AuraPod): Claude drops the key it holds and asks the helper again at its next request. */
   async savedKeyChanged(): Promise<void> {
-    if (!this.keyHelper) return;
+    if (!this.onHelper || !this.keyHelper) return;
     const key = getSavedApiKey();
     if (!key || key === this.apiKey) return;
+    if (!(await helperPrints(this.keyHelper, key))) {
+      process.stderr.write("cagent: the new saved key can't be read back through `cagent auth print-key`; this session keeps its key\n");
+      return;
+    }
     this.apiKey = key;
     try {
       await this.q?.applyFlagSettings({ apiKeyHelper: this.keyHelper });

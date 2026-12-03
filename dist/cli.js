@@ -11,8 +11,9 @@ import { render, renderToString } from "ink";
 import {
   query
 } from "@anthropic-ai/claude-agent-sdk";
-import { existsSync as existsSync3, unwatchFile, watchFile } from "node:fs";
-import { resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { accessSync, chmodSync, constants, existsSync as existsSync3, mkdirSync as mkdirSync3, renameSync, statSync as statSync2, unwatchFile, watchFile, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join6, resolve } from "node:path";
 
 // src/config.ts
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -949,8 +950,32 @@ function printModeWriter(format, write = (line) => process.stdout.write(line + "
 var CONFIG_POLL_MS = 2e3;
 var KEY_HELPER_TTL_MS = "60000";
 var shellQuote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
-function keyHelperCommand() {
-  return `${shellQuote(process.execPath)} ${shellQuote(resolve(process.argv[1] ?? ""))} auth print-key`;
+function keyHelperCommand(entry = process.argv[1] ?? "", runtime2 = process.execPath) {
+  const script = resolve(entry);
+  const alone = !/\.(ts|tsx|mts)$/.test(script) && runsAlone(script);
+  return alone ? `${shellQuote(script)} auth print-key` : `${shellQuote(runtime2)} ${shellQuote(script)} auth print-key`;
+}
+function runsAlone(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync2(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function helperPrints(helper, key) {
+  return new Promise(
+    (done) => execFile("/bin/sh", ["-c", helper], { timeout: 1e4 }, (error, stdout) => done(!error && String(stdout).trim() === key))
+  );
+}
+function writeFlagSettings(config, claudeSettings, helper) {
+  mkdirSync3(config.claude_home, { recursive: true });
+  const path = join6(config.claude_home, "flag-settings.json");
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync3(tmp, JSON.stringify({ ...claudeSettings ? readJson(claudeSettings) ?? {} : {}, apiKeyHelper: helper }), { mode: 384 });
+  chmodSync(tmp, 384);
+  renameSync(tmp, path);
+  return path;
 }
 function buildOptions(s) {
   const { config } = s;
@@ -991,7 +1016,7 @@ ${config.append_system_prompt}`;
     mcpServers: { ...getActiveMcpServers(s.mcpFilter, s.cwd), "cagent-system-tools": createInprocessMcpServer(s.cwd) },
     skills,
     settingSources: ["user", "project", "local"],
-    settings: s.keyHelper ? { ...claudeSettings ? readJson(claudeSettings) ?? {} : {}, apiKeyHelper: s.keyHelper } : claudeSettings,
+    settings: s.keyHelper ? writeFlagSettings(config, claudeSettings, s.keyHelper) : claudeSettings,
     resume: s.resume ?? void 0,
     includePartialMessages: s.includePartialMessages,
     env: {
@@ -1048,6 +1073,8 @@ var AgentSession = class {
   apiKey;
   /** Set when the session bills to the saved key: Claude gets it from this command, and a new saved key reaches it at once. */
   keyHelper;
+  /** The running Claude asks keyHelper for its key (false: it was given apiKey, as when the saved key was gone at its start). */
+  onHelper = false;
   model;
   agentName;
   cwd;
@@ -1097,10 +1124,13 @@ var AgentSession = class {
     return this.q !== null;
   }
   async start() {
+    const saved = this.keyHelper ? getSavedApiKey() : null;
+    this.onHelper = saved !== null && await helperPrints(this.keyHelper, saved);
+    if (this.onHelper) this.apiKey = saved;
     const options = buildOptions({
       config: this.config,
       apiKey: this.apiKey,
-      keyHelper: this.keyHelper,
+      keyHelper: this.onHelper ? this.keyHelper : null,
       model: this.model,
       agentName: this.agentName,
       cwd: this.cwd,
@@ -1137,7 +1167,7 @@ var AgentSession = class {
     const init = await q.initializationResult();
     this.commands = init.commands ?? [];
     this.models = init.models ?? [];
-    if (this.keyHelper && !this.watching) {
+    if (this.onHelper && !this.watching) {
       this.watching = (curr, prev) => {
         if (curr.mtimeMs !== prev.mtimeMs) void this.savedKeyChanged();
       };
@@ -1147,9 +1177,13 @@ var AgentSession = class {
   watching = null;
   /** The saved key changed (cagent auth login, AuraPod): Claude drops the key it holds and asks the helper again at its next request. */
   async savedKeyChanged() {
-    if (!this.keyHelper) return;
+    if (!this.onHelper || !this.keyHelper) return;
     const key = getSavedApiKey();
     if (!key || key === this.apiKey) return;
+    if (!await helperPrints(this.keyHelper, key)) {
+      process.stderr.write("cagent: the new saved key can't be read back through `cagent auth print-key`; this session keeps its key\n");
+      return;
+    }
     this.apiKey = key;
     try {
       await this.q?.applyFlagSettings({ apiKeyHelper: this.keyHelper });
@@ -1564,7 +1598,7 @@ import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState
 import { execFileSync as execFileSync2, spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync as readdirSync2, readFileSync as readFileSync7, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename as basename3, join as join6, relative as relative2 } from "node:path";
+import { basename as basename3, join as join7, relative as relative2 } from "node:path";
 import chalk6 from "chalk";
 var COMMANDS = {
   "/help": ["", "Show commands and shortcuts"],
@@ -1631,7 +1665,7 @@ function listFiles(cwd, limit = 2e4) {
       }
       for (const name of names) {
         if (SKIP_PATHS.has(name)) continue;
-        const path = join6(dir, name);
+        const path = join7(dir, name);
         files.push(relative2(cwd, path));
         walk(path, depth + 1);
       }
@@ -1766,9 +1800,9 @@ var IMAGE_MAX_EDGE = 1568;
 function clipboardImage(run = spawnSync) {
   try {
     if (process.platform === "darwin") {
-      const dir = mkdtempSync(join6(tmpdir(), "cagent-clip-"));
+      const dir = mkdtempSync(join7(tmpdir(), "cagent-clip-"));
       try {
-        const path = join6(dir, "clipboard.png");
+        const path = join7(dir, "clipboard.png");
         const script = [
           "set png to (the clipboard as \xABclass PNGf\xBB)",
           // fails when the clipboard holds no image
@@ -1819,7 +1853,7 @@ var SHORTCUTS = [
 ];
 
 // src/tasks.ts
-import { closeSync, openSync, readSync, statSync as statSync2 } from "node:fs";
+import { closeSync, openSync, readSync, statSync as statSync3 } from "node:fs";
 var STATUS = { completed: "completed", failed: "failed", killed: "stopped", stopped: "stopped" };
 function duration(ms) {
   const s = Math.max(0, Math.floor(ms / 1e3));
@@ -1834,7 +1868,7 @@ function taskLabel(list) {
 }
 function tailFile(path, lines = 10) {
   try {
-    const size = statSync2(path).size;
+    const size = statSync3(path).size;
     const length = Math.min(size, 16384);
     const buffer = Buffer.alloc(length);
     const fd = openSync(path, "r");

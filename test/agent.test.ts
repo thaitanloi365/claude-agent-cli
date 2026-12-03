@@ -1,8 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import { AgentSession, buildOptions, keyHelperCommand, printModeWriter, runSingleTurn, userMessage } from "../src/agent.ts";
 import { CONFIG_DIR, CONFIG_FILE, defaultConfig } from "../src/config.ts";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { getSessionSpent, loadLedger, recordUsage } from "../src/usage.ts";
 import { fakeSdk, result, tick } from "./fake.ts";
 
@@ -271,8 +271,12 @@ describe("the saved key", () => {
       const o = helperOptions("the-helper", { claude_settings_path: settingsPath, reuse_claude_cli_config: true });
       expect(o.env!.ANTHROPIC_API_KEY).toBeUndefined();
       expect(o.env!.CLAUDE_CODE_API_KEY_HELPER_TTL_MS).toBe("60000");
-      expect((o.settings as any).apiKeyHelper).toBe("the-helper");
-      expect((o.settings as any).model).toBe("x");
+      // A path, never the settings themselves: the SDK puts an object on claude's command line.
+      expect(typeof o.settings).toBe("string");
+      const written = JSON.parse(readFileSync(o.settings as string, "utf8"));
+      expect(written.apiKeyHelper).toBe("the-helper");
+      expect(written.model).toBe("x");
+      expect(statSync(o.settings as string).mode & 0o777).toBe(0o600);
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
     }
@@ -285,17 +289,68 @@ describe("the saved key", () => {
     expect(o.settings).toBeUndefined();
   });
 
+  // The real helper, as a source checkout runs it: this runtime and cli.tsx.
+  const devHelper = () => keyHelperCommand(resolve("src/cli.tsx"));
+
+  test("the helper runs cagent itself, through the runtime only for a script that can't run alone", () => {
+    const exe = join(process.env.HOME!, "cagent-bin");
+    writeFileSync(exe, "#!/bin/sh\n");
+    chmodSync(exe, 0o755);
+    expect(keyHelperCommand(exe, "/x/node")).toBe(`'${exe}' auth print-key`);
+    expect(keyHelperCommand("/repo/src/cli.tsx", "/x/bun")).toBe("'/x/bun' '/repo/src/cli.tsx' auth print-key");
+    const plain = join(process.env.HOME!, "cli.js");
+    writeFileSync(plain, "");
+    expect(keyHelperCommand(plain, "/x/node")).toBe(`'/x/node' '${plain}' auth print-key`);
+  });
+
+  test("a new key is handed over only when the helper prints it", async () => {
+    save("sk-a");
+    const sdk = fakeSdk();
+    const s = new AgentSession({ config: config(), cwd: "/tmp", query: sdk.query });
+    s.keyHelper = devHelper();
+    await s.start();
+    try {
+      const fake = sdk.instances[0]!;
+      s.keyHelper = "exit 1";
+      save("sk-b");
+      await s.savedKeyChanged();
+      expect(fake.applyFlagSettings).not.toHaveBeenCalled();
+    } finally {
+      s.close();
+    }
+  });
+
+  test("a restart with the saved key gone goes back to the session's own key", async () => {
+    save("sk-a");
+    const sdk = fakeSdk();
+    const s = new AgentSession({ config: config(), cwd: "/tmp", query: sdk.query });
+    s.keyHelper = devHelper();
+    await s.start();
+    try {
+      expect(sdk.instances[0]!.options.env!.ANTHROPIC_API_KEY).toBeUndefined();
+      rmSync(CONFIG_FILE, { force: true });
+      s.close();
+      await s.start();
+      const again = sdk.instances[1]!.options;
+      expect(again.env!.ANTHROPIC_API_KEY).toBe("sk-a");
+      expect(again.env!.CLAUDE_CODE_API_KEY_HELPER_TTL_MS).toBeUndefined();
+    } finally {
+      s.close();
+    }
+  });
+
   test("a new saved key reaches the running claude", async () => {
     save("sk-a");
     const sdk = fakeSdk();
     const s = new AgentSession({ config: config(), cwd: "/tmp", query: sdk.query });
+    s.keyHelper = devHelper();
     await s.start();
     try {
       const fake = sdk.instances[0]!;
       save("sk-b");
       await s.savedKeyChanged();
       expect(fake.applyFlagSettings).toHaveBeenCalledTimes(1);
-      expect(fake.applyFlagSettings).toHaveBeenCalledWith({ apiKeyHelper: keyHelperCommand() });
+      expect(fake.applyFlagSettings).toHaveBeenCalledWith({ apiKeyHelper: devHelper() });
       await s.savedKeyChanged();
       save("");
       await s.savedKeyChanged();
