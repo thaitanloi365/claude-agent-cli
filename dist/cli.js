@@ -334,9 +334,31 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     input.off("data", onData);
     input.setRawMode(wasRaw);
     input.pause();
-    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, "");
-    if (keys) input.unshift(Buffer.from(keys, "latin1"));
+    const cut = UNFINISHED.exec(reply)?.[0];
+    const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
+    if (keys.length) input.unshift(keys);
+    if (cut) dropRest(input, cut.startsWith("\x1B[") ? /^[\d;]+c/ : cut.endsWith("\x1B") ? /^\\/ : /^[0-9a-z:/#;]*(?:\x07|\x1b\\)/i, keys);
   }
+}
+function dropRest(input, rest, given) {
+  const read = input.read;
+  let skip;
+  const stop = () => void (input.read = read);
+  setTimeout(stop, 1e4).unref?.();
+  input.read = function(size) {
+    const chunk = read.call(input, size);
+    if (chunk === null) return chunk;
+    const text2 = typeof chunk === "string" ? chunk : chunk.toString("latin1");
+    skip ??= typeof chunk === "string" ? given.toString(input.readableEncoding ?? "utf8").length : given.length;
+    const at2 = Math.min(skip, text2.length);
+    skip -= at2;
+    const found = rest.exec(text2.slice(at2));
+    if (!found) return chunk;
+    stop();
+    const kept = text2.slice(0, at2) + text2.slice(at2 + found[0].length);
+    if (!kept) return input.read(size);
+    return typeof chunk === "string" ? kept : Buffer.from(kept, "latin1");
+  };
 }
 var themeListeners = /* @__PURE__ */ new Set();
 function onThemeChange(listener) {

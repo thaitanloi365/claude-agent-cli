@@ -139,6 +139,31 @@ describe("terminal background", () => {
     expect(await slow(["k\x1b]11;rgb:ffff/ff"])).toEqual({ background: undefined, keys: "k" });
     expect(await slow(["\x1b]11;rgb:0/0/0\x1b", "\\\x1b[?62c"])).toEqual({ background: "dark", keys: "" }); // cut inside its ST
     expect(await slow(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"])).toEqual({ background: "dark", keys: "" }); // device attributes never end
+  });
+
+  test("the rest of an answer that stalled past both waits is taken out when it comes; typed keys before and after pass", async () => {
+    const stalled = async (replies: string[], encoding?: BufferEncoding) => {
+      const t = terminal(() => replies, 50);
+      const background = await terminalBackground(t.input as any, t.output as any, 30, null);
+      if (encoding) t.input.setEncoding(encoding); // as Ink sets utf8
+      const read = () => String(t.input.read() ?? "");
+      const next = async (text: string) => {
+        t.input.write(text);
+        await new Promise((r) => setTimeout(r, 5));
+        return read();
+      };
+      return { background, read, next };
+    };
+    let t = await stalled(["k\x1b]11;rgb:ffff/ff"]);
+    expect([t.background, t.read()]).toEqual([undefined, "k"]); // the key typed while asking, put back
+    expect(await t.next("hi")).toBe("hi"); // typed before the rest came
+    expect(await t.next("ff/ffff\x07x")).toBe("x"); // the rest taken, the key after it kept
+    expect(await t.next("ff\x07")).toBe("ff\x07"); // once taken, nothing more is
+    t = await stalled(["é\x1b]11;rgb:0/0"], "utf8");
+    expect(t.read()).toBe("é");
+    expect(await t.next("/0\x1b\\ok")).toBe("ok"); // ST-terminated rest, read as utf8 strings
+    t = await stalled(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"]);
+    expect([t.background, await t.next("c"), await t.next("22c")]).toEqual(["dark", "c", ""]); // a typed "c" isn't a rest
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });
