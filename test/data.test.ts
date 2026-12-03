@@ -99,26 +99,48 @@ describe("terminal background", () => {
     expect(answers.map(backgroundOf)).toEqual(["light", "dark", "light", "light", "light", "dark", "light", undefined, undefined]);
   });
 
+  /** A fake terminal: `answer` gives what it sends back for each thing written to it. */
+  const terminal = (answer: (written: string) => string[]) => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { input.isRaw = on; return input; } });
+    const written: string[] = [];
+    const output = { isTTY: true, write: (text: string) => (written.push(text), answer(text).forEach((r, i) => setTimeout(() => input.write(r), i * 5)), true) };
+    return { input, output, written };
+  };
+  const ask = async (answer: (written: string) => string[], mux: "tmux" | "screen" | null = null, timeoutMs = 500) => {
+    const { input, output, written } = terminal(answer);
+    const background = await terminalBackground(input as any, output as any, timeoutMs, mux, 40);
+    expect([input.isRaw, input.listenerCount("data")]).toEqual([false, 0]); // raw mode and listeners put back
+    return { background, written };
+  };
+  const QUERY = "\x1b]11;?\x07\x1b[c";
+
   test("asks with OSC 11 and waits for the device attributes that follow, so no answer reaches the prompt late", async () => {
-    const terminal = (replies: string[]) => {
-      const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: false, setRawMode(on: boolean) { input.isRaw = on; return input; } });
-      const written: string[] = [];
-      const output = { isTTY: true, write: (text: string) => (written.push(text), replies.forEach((r, i) => setTimeout(() => input.write(r), i * 5)), true) };
-      return { input, output, written };
+    const plain = async (replies: string[], timeoutMs?: number) => {
+      const { background, written } = await ask(() => replies, null, timeoutMs);
+      expect(written).toEqual([QUERY]);
+      return background;
     };
-    const ask = async (replies: string[], timeoutMs = 500) => {
-      const { input, output, written } = terminal(replies);
-      const answer = await terminalBackground(input as any, output as any, timeoutMs);
-      expect([written, input.isRaw, input.listenerCount("data")]).toEqual([["\x1b]11;?\x07\x1b[c"], false, 0]); // raw mode and listeners put back
-      return answer;
-    };
-    expect(await ask(["\x1b]11;rgb:ffff/ffff/ffff\x07", "\x1b[?62;22c"])).toBe("light");
-    expect(await ask(["\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?1;2c"])).toBe("dark"); // ST-terminated, one chunk
-    expect(await ask(["\x1b]11;rgb:ff", "ff/ffff/ffff\x07\x1b[?1;2", "c"])).toBe("light"); // split across reads
-    expect(await ask(["\x1b[?1;2;4c"])).toBeUndefined(); // only the device attributes: no OSC 11 here (tmux without a client)
-    expect(await ask([], 20)).toBeUndefined(); // no answer at all: gives up
+    expect(await plain(["\x1b]11;rgb:ffff/ffff/ffff\x07", "\x1b[?62;22c"])).toBe("light");
+    expect(await plain(["\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\\x1b[?1;2c"])).toBe("dark"); // ST-terminated, one chunk
+    expect(await plain(["\x1b]11;rgb:ff", "ff/ffff/ffff\x07\x1b[?1;2", "c"])).toBe("light"); // split across reads
+    expect(await plain(["\x1b[?1;2;4c"])).toBeUndefined(); // only the device attributes: no OSC 11 here
+    expect(await plain([], 20)).toBeUndefined(); // no answer at all: gives up
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
+  });
+
+  test("inside tmux or screen it asks the outer terminal through passthrough first, then plainly, as Claude Code does", async () => {
+    const TMUX = "\x1bPtmux;\x1b\x1b]11;?\x07\x1b\\";
+    const light = "\x1b]11;rgb:ffff/ffff/ffff\x07";
+    // passthrough on: the outer terminal answers, and nothing more is asked (tmux would answer device attributes at once)
+    expect(await ask((w) => (w === TMUX ? [light] : []), "tmux")).toEqual({ background: "light", written: [TMUX] });
+    // passthrough off: tmux drops it; asked plainly, tmux answers with the colours it knows
+    expect(await ask((w) => (w === QUERY ? [light, "\x1b[?1;2;4c"] : []), "tmux")).toEqual({ background: "light", written: [TMUX, QUERY] });
+    // and when tmux knows none, device attributes only
+    expect(await ask((w) => (w === QUERY ? ["\x1b[?1;2;4c"] : []), "tmux")).toEqual({ background: undefined, written: [TMUX, QUERY] });
+    // screen wraps without the "tmux;" name
+    const SCREEN = "\x1bP\x1b\x1b]11;?\x07\x1b\\";
+    expect(await ask((w) => (w === SCREEN ? [light] : []), "screen")).toEqual({ background: "light", written: [SCREEN] });
   });
 
   test("a theme report while the UI runs asks again, keeps the answer from Ink, and redraws on a change", async () => {

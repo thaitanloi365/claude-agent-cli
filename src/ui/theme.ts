@@ -126,32 +126,58 @@ export function backgroundOf(spec: string): "light" | "dark" | undefined {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? "light" : "dark";
 }
 
-/** Asks the terminal for its background (OSC 11), as Claude Code does for "auto". A device-attributes query follows it,
- * which every terminal answers: once that answer is in, any background answer is too, and none can reach the prompt later.
- * shortcut: inside tmux, Claude Code first tries tmux's passthrough, and asks again when the terminal reports a new theme;
- * cagent asks once, plainly (tmux answers for itself when it knows the outer terminal's colours). */
-export function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1000): Promise<"light" | "dark" | undefined> {
-  if (!input.isTTY || !output.isTTY) return Promise.resolve(undefined);
+const QUERY = "\x1b]11;?\x07";
+const ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
+const ATTRIBUTES = /\x1b\[\?[\d;]*c/; // the device-attributes answer
+
+/** The multiplexer cagent runs in, as Claude Code tells it: tmux or screen pass a query on to the outer terminal. */
+const multiplexer = () => (process.env.TMUX ? "tmux" : process.env.STY ? "screen" : null);
+
+/** Asks the terminal for its background (OSC 11), as Claude Code does for "auto". Inside tmux or screen it first asks the
+ * outer terminal through passthrough, waiting up to `muxTimeoutMs` (tmux drops it unless allow-passthrough is on). Then, or
+ * else, it asks plainly with a device-attributes query after, which every terminal answers: once that answer is in, any
+ * background answer is too, and none can reach the prompt later. shortcut: Claude Code skips passthrough under iTerm2's
+ * tmux control mode, which it probes for; cagent doesn't. */
+export async function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1000, mux = multiplexer(), muxTimeoutMs = 2000): Promise<"light" | "dark" | undefined> {
+  if (!input.isTTY || !output.isTTY) return undefined;
   const wasRaw = input.isRaw;
   let reply = "";
-  return new Promise<"light" | "dark" | undefined>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      input.off("data", onData);
-      input.setRawMode(wasRaw);
-      input.pause();
-      resolve(backgroundOf(/\x1b\]11;([^\x07\x1b]*)/.exec(reply)?.[1] ?? ""));
-    };
-    const onData = (chunk: Buffer) => {
-      reply += chunk.toString("latin1");
-      if (/\x1b\[\?[\d;]*c/.test(reply)) done();
-    };
-    const timer = setTimeout(done, timeoutMs);
-    input.setRawMode(true);
-    input.on("data", onData);
-    input.resume();
-    output.write("\x1b]11;?\x07\x1b[c");
-  });
+  let check = () => {};
+  const onData = (chunk: Buffer) => {
+    reply += chunk.toString("latin1");
+    check();
+  };
+  /** Resolves once `ready` holds for the reply so far, or after `ms`. */
+  const until = (ready: () => boolean, ms: number) =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        check = () => {};
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      check = () => {
+        if (ready()) finish();
+      };
+      check();
+    });
+  input.setRawMode(true);
+  input.on("data", onData);
+  input.resume();
+  try {
+    if (mux) {
+      output.write(`\x1bP${mux === "tmux" ? "tmux;" : ""}${QUERY.replaceAll("\x1b", "\x1b\x1b")}\x1b\\`);
+      await until(() => ANSWER.test(reply), muxTimeoutMs);
+      if (ANSWER.test(reply)) return backgroundOf(ANSWER.exec(reply)![1]!);
+    }
+    output.write(`${QUERY}\x1b[c`);
+    await until(() => ATTRIBUTES.test(reply), timeoutMs);
+    return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
+  } finally {
+    input.off("data", onData);
+    input.setRawMode(wasRaw);
+    input.pause();
+  }
 }
 
 const themeListeners = new Set<() => void>();

@@ -275,28 +275,50 @@ function backgroundOf(spec) {
   const [r, g, b] = parts.map((hex2) => parseInt(hex2, 16) / (16 ** hex2.length - 1));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? "light" : "dark";
 }
-function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1e3) {
-  if (!input.isTTY || !output.isTTY) return Promise.resolve(void 0);
+var QUERY = "\x1B]11;?\x07";
+var ANSWER = /\x1b\]11;([^\x07\x1b]*)(?:\x07|\x1b\\)/;
+var ATTRIBUTES = /\x1b\[\?[\d;]*c/;
+var multiplexer = () => process.env.TMUX ? "tmux" : process.env.STY ? "screen" : null;
+async function terminalBackground(input = process.stdin, output = process.stdout, timeoutMs = 1e3, mux = multiplexer(), muxTimeoutMs = 2e3) {
+  if (!input.isTTY || !output.isTTY) return void 0;
   const wasRaw = input.isRaw;
   let reply = "";
-  return new Promise((resolve2) => {
-    const done = () => {
+  let check = () => {
+  };
+  const onData = (chunk) => {
+    reply += chunk.toString("latin1");
+    check();
+  };
+  const until = (ready, ms) => new Promise((resolve2) => {
+    const finish = () => {
       clearTimeout(timer);
-      input.off("data", onData);
-      input.setRawMode(wasRaw);
-      input.pause();
-      resolve2(backgroundOf(/\x1b\]11;([^\x07\x1b]*)/.exec(reply)?.[1] ?? ""));
+      check = () => {
+      };
+      resolve2();
     };
-    const onData = (chunk) => {
-      reply += chunk.toString("latin1");
-      if (/\x1b\[\?[\d;]*c/.test(reply)) done();
+    const timer = setTimeout(finish, ms);
+    check = () => {
+      if (ready()) finish();
     };
-    const timer = setTimeout(done, timeoutMs);
-    input.setRawMode(true);
-    input.on("data", onData);
-    input.resume();
-    output.write("\x1B]11;?\x07\x1B[c");
+    check();
   });
+  input.setRawMode(true);
+  input.on("data", onData);
+  input.resume();
+  try {
+    if (mux) {
+      output.write(`\x1BP${mux === "tmux" ? "tmux;" : ""}${QUERY.replaceAll("\x1B", "\x1B\x1B")}\x1B\\`);
+      await until(() => ANSWER.test(reply), muxTimeoutMs);
+      if (ANSWER.test(reply)) return backgroundOf(ANSWER.exec(reply)[1]);
+    }
+    output.write(`${QUERY}\x1B[c`);
+    await until(() => ATTRIBUTES.test(reply), timeoutMs);
+    return backgroundOf(ANSWER.exec(reply)?.[1] ?? "");
+  } finally {
+    input.off("data", onData);
+    input.setRawMode(wasRaw);
+    input.pause();
+  }
 }
 var themeListeners = /* @__PURE__ */ new Set();
 function onThemeChange(listener) {

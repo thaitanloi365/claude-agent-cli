@@ -6,6 +6,8 @@ import { join } from "node:path";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "cagent-test-home-")));
 process.env.HOME = home;
 delete process.env.ANTHROPIC_API_KEY;
+delete process.env.TMUX; // the background query asks through tmux or screen when it runs inside one
+delete process.env.STY;
 process.env.FORCE_COLOR = "0";
 
 // Refuse to run at all if cagent would still write outside the throwaway home.
