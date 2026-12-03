@@ -205,8 +205,32 @@ describe("App", () => {
     sdk.instances[0]!.emit(result());
     await tick(50);
     const screen = stripVTControlCharacters(frames.join("\n"));
-    expect(screen).toMatch(/  Read 1 file, listed 1 directory, ran 1 shell command\n[^]*Edit\(\/tmp\/a\.py\)[^]*Finished\./);
+    expect(screen).toMatch(/  Read 1 file, listed 1 directory, ran 1 shell command\n[^]*Update\(\/tmp\/a\.py\)[^]*Finished\./);
     expect(screen).not.toContain("Bash(");
+    session.close();
+  });
+
+  test("an Edit shows Claude Code's counts over the CLI's patch; a new file shows its first 10 lines", async () => {
+    const call = (id: string, name: string, input: Record<string, unknown>) => ({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input }] } }) as any;
+    const done = (id: string, meta: Record<string, unknown>) => ({ type: "user", parent_tool_use_id: null, tool_use_result: meta, message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } }) as any;
+    const content = Array.from({ length: 15 }, (_, i) => `n${i + 1}`).join("\n") + "\n";
+    const { stdin, frames, session } = app(() => [
+      { type: "system", subtype: "init", session_id: "s1" } as any,
+      call("t1", "Edit", { file_path: "/tmp/a.txt", old_string: "l6", new_string: "L6\nnew" }),
+      done("t1", { filePath: "/tmp/a.txt", structuredPatch: [{ oldStart: 5, oldLines: 3, newStart: 5, newLines: 4, lines: [" l5", "-l6", "+L6", "+new", " l7"] }] }),
+      call("t2", "Write", { file_path: "/tmp/b.txt", content }),
+      done("t2", { type: "create", filePath: "/tmp/b.txt", content, structuredPatch: [] }),
+      call("t3", "Write", { file_path: "/tmp/c.txt", content: "short\n" }),
+      done("t3", { type: "update", filePath: "/tmp/c.txt", content: "short\n", structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-keep", "+short"] }] }),
+      result(),
+    ]);
+    await tick(30);
+    await type(stdin, "go", KEYS.enter);
+    await tick(50);
+    const screen = stripVTControlCharacters(frames.join("\n"));
+    expect(screen).toMatch(/⏺ Update\(\/tmp\/a\.txt\)\n  ⎿  Added 2 lines, removed 1 line\n      5  l5\n      6 -l6\n      6 \+L6\n      7 \+new\n      8  l7\n/); // one digit wide, as the biggest number is
+    expect(screen).toMatch(/⏺ Write\(\/tmp\/b\.txt\)\n  ⎿  Wrote 15 lines to \/tmp\/b\.txt\n       1 n1\n[^]*      10 n10\n     … \+5 lines\n/);
+    expect(screen).toMatch(/⏺ Write\(\/tmp\/c\.txt\)\n  ⎿  Added 1 line, removed 1 line\n      1 -keep\n      1 \+short\n/);
     session.close();
   });
 

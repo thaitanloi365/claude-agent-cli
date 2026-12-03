@@ -8,7 +8,7 @@ export type Item =
   | { kind: "assistant"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; id: string; name: string; args: Record<string, unknown>; parentId: string | null }
-  | { kind: "result"; toolUseId: string | null; name: string; text: string; isError: boolean; showName: boolean; parentId: string | null }
+  | { kind: "result"; toolUseId: string | null; name: string; text: string; isError: boolean; showName: boolean; parentId: string | null; meta?: Record<string, any> }
   | { kind: "note"; text: string; color?: string }
   | { kind: "error"; title: string; message: string; hint?: string }
   | { kind: "ansi"; render: (columns: number) => string } // drawn again at the new width when the terminal resizes
@@ -137,8 +137,8 @@ export class TranscriptBuilder {
       case "user": {
         const content = msg.message.content;
         if (!Array.isArray(content)) return;
-        for (const block of content as any[]) {
-          if (block.type !== "tool_result") continue;
+        const results = (content as any[]).filter((b) => b.type === "tool_result");
+        for (const block of results) {
           this.sink.commit({
             kind: "result",
             toolUseId: block.tool_use_id ?? null,
@@ -148,6 +148,8 @@ export class TranscriptBuilder {
             // Name the tool only when its call is not the line right above.
             showName: block.tool_use_id !== this.lastCallId,
             parentId: sub ? (msg as any).parent_tool_use_id : null,
+            // The CLI's own account of the call (an Edit's patch, a Write's content); one per message, so only when it is this result's.
+            ...(results.length === 1 && (msg as any).tool_use_result && typeof (msg as any).tool_use_result === "object" ? { meta: (msg as any).tool_use_result } : {}),
           });
           this.lastCallId = null;
         }

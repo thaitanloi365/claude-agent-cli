@@ -133,34 +133,55 @@ export function shownPath(path: string, cwd = process.cwd()): string {
   return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
 
-export const DIFF_PREVIEW_LINES = 30;
+/** A hunk of a unified diff, as the CLI sends it in an Edit or Write result (`structuredPatch`). */
+export type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
-/** An Edit as coloured diff lines with line numbers, like Claude Code's update view, plus its counts. */
-export function editDiff(oldText: string, newText: string, limit = DIFF_PREVIEW_LINES, firstLine = 1): { lines: string[]; added: number; removed: number } {
-  const patch = structuredPatch("a", "b", oldText, newText, "", "", { context: 1 });
-  const shift = firstLine - 1;
+// Claude Code's dark diff colours: the row, then its line number and sign.
+const ADDED = [chalk.bgRgb(2, 40, 0), chalk.rgb(80, 200, 80)] as const;
+const REMOVED = [chalk.bgRgb(61, 1, 0), chalk.rgb(220, 90, 90)] as const;
+/** Claude Code's line between two hunks, drawn from the left edge. */
+export const HUNK_BREAK = chalk.dim("...");
+
+/** A patch as Claude Code draws it: context with a dim line number; an added or removed line on a green or red row
+ * `width` cells wide, its number and sign in a brighter green or red; HUNK_BREAK between hunks. Also the counts. */
+export function diffRows(hunks: Hunk[], width: number): { lines: string[]; added: number; removed: number } {
+  const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
+  const number = (n: number) => ` ${String(n).padStart(digits)} `;
+  const row = ([bg, fg]: typeof ADDED, n: number, sign: string, body: string) =>
+    bg(fg(number(n) + sign) + chalk.rgb(255, 255, 255)(body) + " ".repeat(Math.max(0, width - stringWidth(number(n) + sign + body))));
   const lines: string[] = [];
   let added = 0;
   let removed = 0;
-  for (const hunk of patch.hunks) {
-    let oldLine = hunk.oldStart + shift;
-    let newLine = hunk.newStart + shift;
+  for (const [i, hunk] of hunks.entries()) {
+    if (i) lines.push(HUNK_BREAK);
+    let oldLine = hunk.oldStart;
+    let newLine = hunk.newStart;
     for (const line of hunk.lines) {
-      const sign = line[0];
       const body = line.slice(1);
-      if (sign === "-") {
+      if (line[0] === "-") {
         removed++;
-        lines.push(chalk.bgHex("#5f1f1f")(`${String(oldLine++).padStart(4)} - ${body}`));
-      } else if (sign === "+") {
+        lines.push(row(REMOVED, oldLine++, "-", body));
+      } else if (line[0] === "+") {
         added++;
-        lines.push(chalk.bgHex("#1f4f2f")(`${String(newLine++).padStart(4)} + ${body}`));
-      }
-      else if (sign === " ") {
-        lines.push(chalk.dim(`${String(newLine++).padStart(4)}   ${body}`));
+        lines.push(row(ADDED, newLine++, "+", body));
+      } else if (line[0] === " ") {
+        lines.push(chalk.dim(number(newLine++)) + ` ${body}`);
         oldLine++;
-      }
+      } // "\ No newline at end of file" is not a line of the file
     }
   }
+  return { lines, added, removed };
+}
+
+/** An edit of a snippet as diff hunks with Claude Code's 3 lines of context, numbered from the snippet's line in its file. */
+export function patchOf(oldText: string, newText: string, firstLine = 1): Hunk[] {
+  const shift = (n: number) => n + firstLine - 1;
+  return structuredPatch("a", "b", oldText, newText, "", "", { context: 3 }).hunks.map((h) => ({ ...h, oldStart: shift(h.oldStart), newStart: shift(h.newStart) }));
+}
+
+/** An edit as Claude Code's diff rows, at most `limit` of them, plus its counts. */
+export function editDiff(oldText: string, newText: string, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12): { lines: string[]; added: number; removed: number } {
+  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`… +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
 }

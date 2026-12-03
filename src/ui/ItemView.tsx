@@ -2,9 +2,9 @@
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
-import { Box, Text, useAnimation } from "ink";
+import { Box, Text, useAnimation, useWindowSize } from "ink";
 import React from "react";
-import { editDiff, lineOf, markdown, panel, resultPreview, shownPath, toolPreview } from "../render.ts";
+import { diffRows, HUNK_BREAK, lineOf, markdown, panel, patchOf, resultPreview, shownPath, toolPreview, type Hunk } from "../render.ts";
 import { MODE_LABELS } from "../repl.ts";
 import { TranscriptBuilder, type Item } from "../stream.ts";
 import { duration, type Task } from "../tasks.ts";
@@ -97,6 +97,12 @@ export function ToolGroupView({ group }: { group: ToolGroup }) {
   );
 }
 
+/** A tool's name as Claude Code shows it: an Edit is an Update, or a Create when it adds a new file. */
+function shownName(call: ToolItem): string {
+  if (call.name !== "Edit") return call.name;
+  return call.args.old_string === "" ? "Create" : "Update";
+}
+
 /** "⏺ Name(args)" with the dot in the status colour. */
 export function ToolLine({ call, dot }: { call: ToolItem; dot: React.ReactNode }) {
   return (
@@ -105,7 +111,7 @@ export function ToolLine({ call, dot }: { call: ToolItem; dot: React.ReactNode }
         {dot}
       </Box>
       <Text wrap="truncate-end">
-        <Text bold>{call.name}</Text>
+        <Text bold>{shownName(call)}</Text>
         <Text color={theme.secondary}>({toolPreview(call.args)})</Text>
       </Text>
     </Box>
@@ -113,7 +119,7 @@ export function ToolLine({ call, dot }: { call: ToolItem; dot: React.ReactNode }
 }
 
 /** "  ⎿  text": the hanging indent keeps wrapped lines under the text. */
-export function Hanging({ children, color, dim }: { children: string; color?: string; dim?: boolean }) {
+export function Hanging({ children, color, dim }: { children: React.ReactNode; color?: string; dim?: boolean }) {
   return (
     <Box>
       <Box width={5} flexShrink={0}>
@@ -130,24 +136,72 @@ export function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
+const WRITE_PREVIEW_LINES = 10;
+
+/** "3 lines", the count bold. */
+function Lines({ count }: { count: number }) {
+  return (
+    <>
+      <Text bold>{count}</Text>
+      {count === 1 ? " line" : " lines"}
+    </>
+  );
+}
+
+/** A new file as Claude Code shows it: "Wrote 15 lines to path", its first 10 lines numbered, then "… +5 lines". */
+function Written({ path, content }: { path: string; content: string }) {
+  const lines = content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
+  const shown = lines.slice(0, WRITE_PREVIEW_LINES);
+  const digits = String(shown.length).length;
+  return (
+    <Box flexDirection="column">
+      <Hanging>
+        Wrote <Lines count={lines.length} /> to <Text bold>{shownPath(path)}</Text>
+      </Hanging>
+      {shown.map((line, i) => (
+        <Box key={i} paddingLeft={5}>
+          <Text wrap="truncate-end">
+            <Text dimColor>{` ${String(i + 1).padStart(digits)} `}</Text>
+            {line}
+          </Text>
+        </Box>
+      ))}
+      {lines.length > shown.length ? <Text color={theme.secondary}>{`     … +${lines.length - shown.length} lines`}</Text> : null}
+    </Box>
+  );
+}
+
+/** A changed file as Claude Code shows it: "Added 2 lines, removed 1 line", then the diff with 3 lines of context. */
+function Patched({ hunks }: { hunks: Hunk[] }) {
+  const { columns } = useWindowSize();
+  const { lines, added, removed } = diffRows(hunks, columns - 12);
+  return (
+    <Box flexDirection="column">
+      <Hanging>
+        {added ? <>Added <Lines count={added} /></> : null}
+        {added && removed ? ", " : ""}
+        {removed ? <>{added ? "removed " : "Removed "}<Lines count={removed} /></> : null}
+      </Hanging>
+      {lines.map((line, i) => (
+        <Box key={i} paddingLeft={line === HUNK_BREAK ? 0 : 5}>
+          <Text wrap="truncate-end">{line}</Text>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 function ResultLines({ entry }: { entry: ToolEntry }) {
   const { call, result } = entry;
   if (!result) return null; // a stopped call: the turn's "Interrupted" line follows it
-  if (call.name === "Edit" && !result.isError && "old_string" in call.args) {
+  const path = String(call.args.file_path ?? "");
+  // The CLI's patch when it sent one; else (a resumed session) the Edit's own snippets, placed where the new text now sits.
+  const patch: Hunk[] | undefined = Array.isArray(result.meta?.structuredPatch) ? result.meta.structuredPatch : undefined;
+  if (!result.isError && call.name === "Write" && (result.meta?.type === "create" || !patch)) return <Written path={path} content={String(call.args.content ?? "")} />;
+  if (!result.isError && (call.name === "Write" || call.name === "Edit") && (patch || "old_string" in call.args)) {
     const after = String(call.args.new_string ?? "");
-    const { lines: diff, added, removed } = editDiff(String(call.args.old_string ?? ""), after, undefined, lineOf(String(call.args.file_path ?? ""), after));
-    return (
-      <Box flexDirection="column">
-        <Hanging>{`Updated ${shownPath(String(call.args.file_path ?? ""))} with ${plural(added, "addition")} and ${plural(removed, "removal")}`}</Hanging>
-        <Box flexDirection="column" paddingLeft={5}>
-          {diff.map((line, i) => (
-            <Text key={i} wrap="truncate-end">
-              {line}
-            </Text>
-          ))}
-        </Box>
-      </Box>
-    );
+    return <Patched hunks={patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after))} />;
   }
   const lines = resultPreview(call.name, result.text, result.isError);
   return (

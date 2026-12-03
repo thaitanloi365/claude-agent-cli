@@ -245,31 +245,42 @@ function shownPath(path, cwd = process.cwd()) {
   const rel = relative(cwd, path);
   return rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? rel : path;
 }
-var DIFF_PREVIEW_LINES = 30;
-function editDiff(oldText, newText, limit = DIFF_PREVIEW_LINES, firstLine = 1) {
-  const patch = structuredPatch("a", "b", oldText, newText, "", "", { context: 1 });
-  const shift = firstLine - 1;
+var ADDED = [chalk.bgRgb(2, 40, 0), chalk.rgb(80, 200, 80)];
+var REMOVED = [chalk.bgRgb(61, 1, 0), chalk.rgb(220, 90, 90)];
+var HUNK_BREAK = chalk.dim("...");
+function diffRows(hunks, width) {
+  const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
+  const number = (n2) => ` ${String(n2).padStart(digits)} `;
+  const row = ([bg, fg], n2, sign, body) => bg(fg(number(n2) + sign) + chalk.rgb(255, 255, 255)(body) + " ".repeat(Math.max(0, width - stringWidth(number(n2) + sign + body))));
   const lines = [];
   let added = 0;
   let removed = 0;
-  for (const hunk of patch.hunks) {
-    let oldLine = hunk.oldStart + shift;
-    let newLine = hunk.newStart + shift;
+  for (const [i, hunk] of hunks.entries()) {
+    if (i) lines.push(HUNK_BREAK);
+    let oldLine = hunk.oldStart;
+    let newLine = hunk.newStart;
     for (const line of hunk.lines) {
-      const sign = line[0];
       const body = line.slice(1);
-      if (sign === "-") {
+      if (line[0] === "-") {
         removed++;
-        lines.push(chalk.bgHex("#5f1f1f")(`${String(oldLine++).padStart(4)} - ${body}`));
-      } else if (sign === "+") {
+        lines.push(row(REMOVED, oldLine++, "-", body));
+      } else if (line[0] === "+") {
         added++;
-        lines.push(chalk.bgHex("#1f4f2f")(`${String(newLine++).padStart(4)} + ${body}`));
-      } else if (sign === " ") {
-        lines.push(chalk.dim(`${String(newLine++).padStart(4)}   ${body}`));
+        lines.push(row(ADDED, newLine++, "+", body));
+      } else if (line[0] === " ") {
+        lines.push(chalk.dim(number(newLine++)) + ` ${body}`);
         oldLine++;
       }
     }
   }
+  return { lines, added, removed };
+}
+function patchOf(oldText, newText, firstLine = 1) {
+  const shift = (n2) => n2 + firstLine - 1;
+  return structuredPatch("a", "b", oldText, newText, "", "", { context: 3 }).hunks.map((h) => ({ ...h, oldStart: shift(h.oldStart), newStart: shift(h.newStart) }));
+}
+function editDiff(oldText, newText, limit = Infinity, firstLine = 1, width = (process.stdout.columns || 80) - 12) {
+  const { lines, added, removed } = diffRows(patchOf(oldText, newText, firstLine), width);
   const shown = lines.length > limit ? [...lines.slice(0, limit), chalk.dim(`\u2026 +${lines.length - limit} lines`)] : lines;
   return { lines: shown, added, removed };
 }
@@ -1255,8 +1266,8 @@ var TranscriptBuilder = class {
       case "user": {
         const content = msg.message.content;
         if (!Array.isArray(content)) return;
-        for (const block of content) {
-          if (block.type !== "tool_result") continue;
+        const results = content.filter((b) => b.type === "tool_result");
+        for (const block of results) {
           this.sink.commit({
             kind: "result",
             toolUseId: block.tool_use_id ?? null,
@@ -1265,7 +1276,9 @@ var TranscriptBuilder = class {
             isError: Boolean(block.is_error),
             // Name the tool only when its call is not the line right above.
             showName: block.tool_use_id !== this.lastCallId,
-            parentId: sub ? msg.parent_tool_use_id : null
+            parentId: sub ? msg.parent_tool_use_id : null,
+            // The CLI's own account of the call (an Edit's patch, a Write's content); one per message, so only when it is this result's.
+            ...results.length === 1 && msg.tool_use_result && typeof msg.tool_use_result === "object" ? { meta: msg.tool_use_result } : {}
           });
           this.lastCallId = null;
         }
@@ -1297,7 +1310,7 @@ var TranscriptBuilder = class {
 
 // src/ui/App.tsx
 import chalk8 from "chalk";
-import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation4, useApp, useInput as useInput4, useStdout, useWindowSize } from "ink";
+import { Box as Box6, Static, Text as Text6, useAnimation as useAnimation4, useApp, useInput as useInput4, useStdout, useWindowSize as useWindowSize2 } from "ink";
 import { useEffect, useMemo as useMemo3, useReducer, useRef as useRef2, useState as useState4 } from "react";
 
 // src/repl.ts
@@ -1717,7 +1730,7 @@ import { useState as useState2 } from "react";
 
 // src/ui/ItemView.tsx
 import chalk7 from "chalk";
-import { Box, Text, useAnimation } from "ink";
+import { Box, Text, useAnimation, useWindowSize } from "ink";
 
 // src/ui/theme.ts
 var theme = {
@@ -1738,7 +1751,7 @@ var theme = {
 };
 
 // src/ui/ItemView.tsx
-import { jsx, jsxs } from "react/jsx-runtime";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 var SEARCH = /* @__PURE__ */ new Set(["find", "grep", "rg", "ag", "ack", "locate", "which", "whereis"]);
 var READ = /* @__PURE__ */ new Set(["cat", "head", "tail", "less", "more", "wc", "stat", "file", "strings", "jq", "awk", "cut", "sort", "uniq", "tr"]);
 var LIST = /* @__PURE__ */ new Set(["ls", "tree", "du"]);
@@ -1791,11 +1804,15 @@ function ToolGroupView({ group }) {
     call ? /* @__PURE__ */ jsx(Hanging, { dim: true, children: `${call.name === "Bash" ? `$ ${toolPreview(call.args)}` : toolPreview(call.args)}${time ? ` (${time})` : ""}` }) : null
   ] });
 }
+function shownName(call) {
+  if (call.name !== "Edit") return call.name;
+  return call.args.old_string === "" ? "Create" : "Update";
+}
 function ToolLine({ call, dot }) {
   return /* @__PURE__ */ jsxs(Box, { children: [
     /* @__PURE__ */ jsx(Box, { width: 2, flexShrink: 0, children: dot }),
     /* @__PURE__ */ jsxs(Text, { wrap: "truncate-end", children: [
-      /* @__PURE__ */ jsx(Text, { bold: true, children: call.name }),
+      /* @__PURE__ */ jsx(Text, { bold: true, children: shownName(call) }),
       /* @__PURE__ */ jsxs(Text, { color: theme.secondary, children: [
         "(",
         toolPreview(call.args),
@@ -1813,16 +1830,59 @@ function Hanging({ children, color, dim }) {
 function plural(count, word) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
+var WRITE_PREVIEW_LINES = 10;
+function Lines({ count }) {
+  return /* @__PURE__ */ jsxs(Fragment, { children: [
+    /* @__PURE__ */ jsx(Text, { bold: true, children: count }),
+    count === 1 ? " line" : " lines"
+  ] });
+}
+function Written({ path, content }) {
+  const lines = content.split("\n");
+  if (content.endsWith("\n")) lines.pop();
+  const shown = lines.slice(0, WRITE_PREVIEW_LINES);
+  const digits = String(shown.length).length;
+  return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
+    /* @__PURE__ */ jsxs(Hanging, { children: [
+      "Wrote ",
+      /* @__PURE__ */ jsx(Lines, { count: lines.length }),
+      " to ",
+      /* @__PURE__ */ jsx(Text, { bold: true, children: shownPath(path) })
+    ] }),
+    shown.map((line, i) => /* @__PURE__ */ jsx(Box, { paddingLeft: 5, children: /* @__PURE__ */ jsxs(Text, { wrap: "truncate-end", children: [
+      /* @__PURE__ */ jsx(Text, { dimColor: true, children: ` ${String(i + 1).padStart(digits)} ` }),
+      line
+    ] }) }, i)),
+    lines.length > shown.length ? /* @__PURE__ */ jsx(Text, { color: theme.secondary, children: `     \u2026 +${lines.length - shown.length} lines` }) : null
+  ] });
+}
+function Patched({ hunks }) {
+  const { columns } = useWindowSize();
+  const { lines, added, removed } = diffRows(hunks, columns - 12);
+  return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
+    /* @__PURE__ */ jsxs(Hanging, { children: [
+      added ? /* @__PURE__ */ jsxs(Fragment, { children: [
+        "Added ",
+        /* @__PURE__ */ jsx(Lines, { count: added })
+      ] }) : null,
+      added && removed ? ", " : "",
+      removed ? /* @__PURE__ */ jsxs(Fragment, { children: [
+        added ? "removed " : "Removed ",
+        /* @__PURE__ */ jsx(Lines, { count: removed })
+      ] }) : null
+    ] }),
+    lines.map((line, i) => /* @__PURE__ */ jsx(Box, { paddingLeft: line === HUNK_BREAK ? 0 : 5, children: /* @__PURE__ */ jsx(Text, { wrap: "truncate-end", children: line }) }, i))
+  ] });
+}
 function ResultLines({ entry }) {
   const { call, result } = entry;
   if (!result) return null;
-  if (call.name === "Edit" && !result.isError && "old_string" in call.args) {
+  const path = String(call.args.file_path ?? "");
+  const patch = Array.isArray(result.meta?.structuredPatch) ? result.meta.structuredPatch : void 0;
+  if (!result.isError && call.name === "Write" && (result.meta?.type === "create" || !patch)) return /* @__PURE__ */ jsx(Written, { path, content: String(call.args.content ?? "") });
+  if (!result.isError && (call.name === "Write" || call.name === "Edit") && (patch || "old_string" in call.args)) {
     const after = String(call.args.new_string ?? "");
-    const { lines: diff, added, removed } = editDiff(String(call.args.old_string ?? ""), after, void 0, lineOf(String(call.args.file_path ?? ""), after));
-    return /* @__PURE__ */ jsxs(Box, { flexDirection: "column", children: [
-      /* @__PURE__ */ jsx(Hanging, { children: `Updated ${shownPath(String(call.args.file_path ?? ""))} with ${plural(added, "addition")} and ${plural(removed, "removal")}` }),
-      /* @__PURE__ */ jsx(Box, { flexDirection: "column", paddingLeft: 5, children: diff.map((line, i) => /* @__PURE__ */ jsx(Text, { wrap: "truncate-end", children: line }, i)) })
-    ] });
+    return /* @__PURE__ */ jsx(Patched, { hunks: patch ?? patchOf(String(call.args.old_string ?? ""), after, lineOf(path, after)) });
   }
   const lines = resultPreview(call.name, result.text, result.isError);
   return /* @__PURE__ */ jsx(Hanging, { color: result.isError ? theme.error : void 0, dim: !result.isError, children: lines.join("\n") });
@@ -1982,7 +2042,7 @@ function Select({
 }
 
 // src/ui/Dialogs.tsx
-import { Fragment, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
+import { Fragment as Fragment2, jsx as jsx3, jsxs as jsxs3 } from "react/jsx-runtime";
 var TITLES = {
   Bash: "Bash command",
   Edit: "Edit file",
@@ -2091,7 +2151,7 @@ function TasksDialog({ tasks, onStop, onForeground, onClose }) {
     const parent = shown.parentTaskId ? tasks.get(shown.parentTaskId) : void 0;
     return /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", paddingX: 2, marginTop: 1, children: [
       /* @__PURE__ */ jsx3(Text3, { bold: true, color: theme.permission, children: taskName(shown) }),
-      isAgent(shown) ? /* @__PURE__ */ jsxs3(Fragment, { children: [
+      isAgent(shown) ? /* @__PURE__ */ jsxs3(Fragment2, { children: [
         /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: [shown.subagentType, runtime(shown), `${shortCount(shown.tokens)} tokens`, plural(shown.toolUses, "tool"), shown.model].filter(Boolean).join(" \xB7 ") }),
         /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", marginTop: 1, children: [
           /* @__PURE__ */ jsx3(Text3, { bold: true, children: "Progress" }),
@@ -2101,7 +2161,7 @@ function TasksDialog({ tasks, onStop, onForeground, onClose }) {
           /* @__PURE__ */ jsx3(Text3, { bold: true, children: "Prompt" }),
           /* @__PURE__ */ jsx3(Text3, { wrap: "truncate-end", children: shown.prompt.split("\n").slice(0, 6).join("\n") })
         ] })
-      ] }) : /* @__PURE__ */ jsxs3(Fragment, { children: [
+      ] }) : /* @__PURE__ */ jsxs3(Fragment2, { children: [
         /* @__PURE__ */ jsx3(Text3, { color: theme.secondary, children: "shell" }),
         /* @__PURE__ */ jsxs3(Box3, { flexDirection: "column", marginTop: 1, children: [
           /* @__PURE__ */ jsx3(Text3, { children: `Status:    ${shown.status}` }),
@@ -2230,7 +2290,7 @@ function replaceBefore(b, start, value) {
 // src/ui/PromptInput.tsx
 import { Box as Box4, Text as Text4, useInput as useInput3, usePaste } from "ink";
 import { useMemo, useRef, useState as useState3 } from "react";
-import { Fragment as Fragment2, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
+import { Fragment as Fragment3, jsx as jsx4, jsxs as jsxs4 } from "react/jsx-runtime";
 var ESC_ESC_MS = 800;
 function PromptInput(props) {
   const { buffer, setBuffer, isActive } = props;
@@ -2391,7 +2451,7 @@ function PromptInput(props) {
       /* @__PURE__ */ jsx4(Text4, { color: theme.secondary, children: `search history: ${search.query}` }),
       /* @__PURE__ */ jsx4(Text4, { inverse: true, children: " " }),
       match !== void 0 ? /* @__PURE__ */ jsx4(Text4, { color: theme.secondary, children: `  ${oneLine2(match)}` }) : search.query ? /* @__PURE__ */ jsx4(Text4, { color: theme.error, children: "  no match" }) : null
-    ] }) : /* @__PURE__ */ jsx4(Lines, { buffer, prompt: bash ? "!" : ">", promptColor: bash ? theme.bash : void 0, placeholder: props.placeholder, isActive }) }),
+    ] }) : /* @__PURE__ */ jsx4(Lines2, { buffer, prompt: bash ? "!" : ">", promptColor: bash ? theme.bash : void 0, placeholder: props.placeholder, isActive }) }),
     completions.length > 0 && /* @__PURE__ */ jsx4(Menu, { items: completions, index, rows: props.menuRows ?? 8 })
   ] });
 }
@@ -2404,7 +2464,7 @@ function findInHistory(history, query2, skip) {
   }
   return void 0;
 }
-function Lines({ buffer, prompt, promptColor, placeholder, isActive }) {
+function Lines2({ buffer, prompt, promptColor, placeholder, isActive }) {
   const lead = (row2) => /* @__PURE__ */ jsx4(Text4, { color: promptColor, dimColor: !promptColor && !isActive, children: row2 === 0 ? `${prompt} ` : "  " });
   if (!buffer.text) {
     return /* @__PURE__ */ jsxs4(Box4, { children: [
@@ -2416,7 +2476,7 @@ function Lines({ buffer, prompt, promptColor, placeholder, isActive }) {
     ] });
   }
   const { row, col } = position(buffer);
-  return /* @__PURE__ */ jsx4(Fragment2, { children: buffer.text.split("\n").map((line, i) => /* @__PURE__ */ jsxs4(Box4, { children: [
+  return /* @__PURE__ */ jsx4(Fragment3, { children: buffer.text.split("\n").map((line, i) => /* @__PURE__ */ jsxs4(Box4, { children: [
     lead(i),
     i === row && isActive ? /* @__PURE__ */ jsxs4(Text4, { children: [
       line.slice(0, col),
@@ -2482,7 +2542,7 @@ function Spinner({ startedAt, tokens, hint }) {
 }
 
 // src/ui/App.tsx
-import { Fragment as Fragment3, jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
+import { Fragment as Fragment4, jsx as jsx6, jsxs as jsxs6 } from "react/jsx-runtime";
 function askBridge() {
   let handler = null;
   return {
@@ -2497,7 +2557,7 @@ var RESUME_LIST = 20;
 var CTRL_C_EXIT_MS = 2e3;
 function App({ session, bridge, interactive, once, showThinking, onExit }) {
   const { exit } = useApp();
-  const { columns, rows } = useWindowSize();
+  const { columns, rows } = useWindowSize2();
   const width = Math.max(20, columns);
   const banner = { kind: "banner", model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode, cwd: session.cwd };
   const [items, setItems] = useState4(once ? [] : [banner]);
@@ -2986,7 +3046,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     },
     { isActive: interactive && focused }
   );
-  return /* @__PURE__ */ jsxs6(Fragment3, { children: [
+  return /* @__PURE__ */ jsxs6(Fragment4, { children: [
     /* @__PURE__ */ jsx6(Static, { items: agentView?.done ?? items, children: (item, i) => /* @__PURE__ */ jsx6(Box6, { flexDirection: "column", width, children: /* @__PURE__ */ jsx6(ItemView, { item, width }) }, i) }, staticKey),
     agentView?.open.map(
       (entry, i) => entry.kind === "toolEntry" ? /* @__PURE__ */ jsx6(RunningTool, { entry }, entry.call.id) : /* @__PURE__ */ jsx6(ItemView, { item: entry, width }, i)
@@ -3121,7 +3181,7 @@ function Footer(p) {
     ] }, c)) }),
     p.hint ? /* @__PURE__ */ jsx6(Text6, { color: theme.warning, children: p.hint }) : /* @__PURE__ */ jsxs6(Text6, { wrap: "truncate-end", children: [
       /* @__PURE__ */ jsx6(Text6, { color: color ?? theme.secondary, children: label }),
-      p.count ? /* @__PURE__ */ jsxs6(Fragment3, { children: [
+      p.count ? /* @__PURE__ */ jsxs6(Fragment4, { children: [
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: " \xB7 " }),
         /* @__PURE__ */ jsx6(Text6, { color: theme.background, inverse: p.focused, children: p.count }),
         /* @__PURE__ */ jsx6(Text6, { color: theme.secondary, children: p.focused ? " \xB7 enter to view tasks" : " \xB7 \u2193 to manage" })
@@ -3133,7 +3193,7 @@ function Footer(p) {
 function AgentRows({ agents, tasks, viewing, width }) {
   useAnimation4({ interval: 1e3 });
   const clock = (ms) => new Date(ms).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-  return /* @__PURE__ */ jsxs6(Fragment3, { children: [
+  return /* @__PURE__ */ jsxs6(Fragment4, { children: [
     /* @__PURE__ */ jsx6(Text6, { bold: !viewing, color: viewing ? theme.secondary : void 0, children: `${viewing ? "\u25EF" : "\u23FA"} main` }),
     agents.map((t) => {
       const waiting = tasks.waitingOn(t);
