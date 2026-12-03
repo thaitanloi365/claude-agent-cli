@@ -403,6 +403,7 @@ var REMOVED_LIGHT = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 3
 var ADDED_ANSI = { row: null, word: null, mark: "greenBright" };
 var REMOVED_ANSI = { row: null, word: null, mark: "redBright" };
 var CODE_TEXT = () => theme.ansi ? theme.light ? "black" : "white" : theme.light ? [51, 51, 51] : [248, 248, 242];
+var gutter = (text2) => fg(theme.ansi ? CODE_TEXT() : null)(chalk.dim(text2));
 var HUNK_BREAK = chalk.dim("...");
 function diffRows(hunks, width, language = null) {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
@@ -443,7 +444,7 @@ function diffRows(hunks, width, language = null) {
         lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
       } else if (line[0] === " ") {
         const n2 = newLine++;
-        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => chalk.dim(i2 ? blank : number(n2)) + ` ${code2}`));
+        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code2, i2) => gutter(i2 ? blank : number(n2)) + ` ${code2}`));
         oldLine++;
       }
     }
@@ -484,7 +485,7 @@ function previewRows(path, content, width) {
     if (!left2) break;
     const code = leadingTabs(line);
     const wrapped = wrapCode(language ? highlightLine(code, language) : code, Math.max(1, width - digits - 2));
-    rows.push(...wrapped.slice(0, left2).map((code2, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code2));
+    rows.push(...wrapped.slice(0, left2).map((code2, r) => gutter(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code2));
     if (wrapped.length > left2) {
       hiddenChars = content.length - seen - Math.floor(line.length * left2 / wrapped.length);
       break;

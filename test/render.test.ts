@@ -82,6 +82,8 @@ describe("highlightLine", () => {
       const [context, minus, plus] = diffRows(hunk, 30, "ts").lines as [string, string, string];
       expect([context, minus, plus].join("")).not.toMatch(/\x1b\[(4[0-9]|10[0-7]|48;)/); // no backgrounds at all
       expect(context).toContain("\x1b[90m// sum"); // a comment in the terminal's grey
+      expect(context.startsWith("\x1b[37m\x1b[2m 1 ")).toBe(true); // the line number white, then dim
+      expect(previewRows("/r/a.ts", "x = 1;\n", 30).rows[0]!.startsWith("\x1b[37m\x1b[2m 1 ")).toBe(true); // a preview's too
       expect(minus).toContain("\x1b[91m 2 -"); // the sign in bright red
       expect(minus).toContain("\x1b[2m\x1b[37mlet sum = "); // the line dim, in white
       expect(plus).toContain("\x1b[92m 2 +"); // bright green
@@ -90,6 +92,9 @@ describe("highlightLine", () => {
       expect(highlightLine("x = 1;", "ts")).toContain("\x1b[37mx "); // plain code in white, in previews too
       setTheme("light-ansi");
       expect(highlightLine("x = 1;", "ts")).toContain("\x1b[30mx "); // and in black on a light terminal
+      expect(diffRows(hunk, 30, "ts").lines[0]!.startsWith("\x1b[30m\x1b[2m 1 ")).toBe(true);
+      setTheme("dark");
+      expect(diffRows(hunk, 30, "ts").lines[0]!.startsWith("\x1b[2m 1 ")).toBe(true); // other themes: only dim, as their text colour is the default
     } finally {
       setTheme("dark");
       chalk.level = level;

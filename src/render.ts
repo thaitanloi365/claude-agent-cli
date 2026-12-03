@@ -197,6 +197,8 @@ const ADDED_ANSI: DiffColours = { row: null, word: null, mark: "greenBright" };
 const REMOVED_ANSI: DiffColours = { row: null, word: null, mark: "redBright" };
 /** Plain code on a coloured row, by theme; elsewhere plain code keeps the terminal's colour, but in the ANSI-only themes. */
 const CODE_TEXT = (): Colour => (theme.ansi ? (theme.light ? "black" : "white") : theme.light ? [51, 51, 51] : [248, 248, 242]);
+/** A line number with no row colour: dim, and in the ANSI-only themes in their white or black, as Claude Code draws it. */
+const gutter = (text: string) => fg(theme.ansi ? CODE_TEXT() : null)(chalk.dim(text));
 /** Claude Code's line between two hunks, drawn from the left edge. */
 export const HUNK_BREAK = chalk.dim("...");
 
@@ -244,7 +246,7 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
         lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
       } else if (line[0] === " ") {
         const n = newLine++;
-        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i) => chalk.dim(i ? blank : number(n)) + ` ${code}`));
+        lines.push(...wrap(language ? highlightLine(body, language) : body).map((code, i) => gutter(i ? blank : number(n)) + ` ${code}`));
         oldLine++;
       } // "\ No newline at end of file" is not a line of the file
     }
@@ -296,7 +298,7 @@ export function previewRows(path: string, content: string, width: number): { row
     if (!left) break;
     const code = leadingTabs(line);
     const wrapped = wrapCode(language ? highlightLine(code, language) : code, Math.max(1, width - digits - 2));
-    rows.push(...wrapped.slice(0, left).map((code, r) => chalk.dim(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
+    rows.push(...wrapped.slice(0, left).map((code, r) => gutter(r ? " ".repeat(digits + 2) : ` ${String(i + 1).padStart(digits)} `) + code));
     if (wrapped.length > left) {
       hiddenChars = content.length - seen - Math.floor((line.length * left) / wrapped.length);
       break;
