@@ -1,6 +1,6 @@
 /** Saved conversations: listing them for /resume and --continue, and finding the prompts /rewind offers. */
 
-import { getSessionInfo, getSessionMessages, listSessions, type SDKSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { getSessionInfo, getSessionMessages, listSessions, type SDKSessionInfo, type SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import chalk from "chalk";
 import { loadConfig } from "./config.ts";
 import { shortDate, table } from "./render.ts";
@@ -41,6 +41,9 @@ export type Prompt = {
   text: string;
 };
 
+/** The summary the CLI puts in place of a compacted conversation's earlier turns. */
+export const isCompactSummary = (content: unknown) => typeof content === "string" && content.startsWith("This session is being continued from a previous conversation");
+
 /** What the user typed in a transcript user entry; null for tool results and entries the CLI injects. */
 export function typedText(content: unknown): string | null {
   if (Array.isArray(content)) {
@@ -49,14 +52,19 @@ export function typedText(content: unknown): string | null {
     content = texts.length ? texts[texts.length - 1] : "(image)"; // a pending note goes first, the typed text last
   }
   // shortcut: injected entries are spotted by their markers, so a prompt typed as "<tag>…" is skipped too.
-  if (typeof content !== "string" || content.startsWith("<") || content.startsWith("[Request interrupted")) return null;
+  if (typeof content !== "string" || content.startsWith("<") || content.startsWith("[Request interrupted") || isCompactSummary(content)) return null;
   return content;
+}
+
+/** A session's current conversation, oldest first. */
+export async function sessionMessages(sessionId: string, directory: string): Promise<SessionMessage[]> {
+  useCagentHome();
+  return getSessionMessages(sessionId, { dir: directory });
 }
 
 /** The user's prompts in a session's current conversation, oldest first. */
 export async function listPrompts(sessionId: string, directory: string): Promise<Prompt[]> {
-  useCagentHome();
-  const messages = await getSessionMessages(sessionId, { dir: directory });
+  const messages = await sessionMessages(sessionId, directory);
   const prompts: Prompt[] = [];
   messages.forEach((msg, i) => {
     const text = msg.type === "user" ? typedText((msg.message as any)?.content) : null;

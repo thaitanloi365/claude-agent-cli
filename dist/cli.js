@@ -1328,18 +1328,22 @@ function sessionLabel(s) {
   const title = oneLine(s.customTitle || s.firstPrompt || s.summary || "Interactive conversation");
   return `${shortDate(s.lastModified || s.createdAt || 0)} \xB7 ${title.slice(0, 70)}`;
 }
+var isCompactSummary = (content) => typeof content === "string" && content.startsWith("This session is being continued from a previous conversation");
 function typedText(content) {
   if (Array.isArray(content)) {
     if (content.some((block) => block?.type === "tool_result")) return null;
     const texts = content.filter((block) => block?.type === "text").map((block) => String(block.text ?? ""));
     content = texts.length ? texts[texts.length - 1] : "(image)";
   }
-  if (typeof content !== "string" || content.startsWith("<") || content.startsWith("[Request interrupted")) return null;
+  if (typeof content !== "string" || content.startsWith("<") || content.startsWith("[Request interrupted") || isCompactSummary(content)) return null;
   return content;
 }
-async function listPrompts(sessionId, directory) {
+async function sessionMessages(sessionId, directory) {
   useCagentHome();
-  const messages = await getSessionMessages(sessionId, { dir: directory });
+  return getSessionMessages(sessionId, { dir: directory });
+}
+async function listPrompts(sessionId, directory) {
+  const messages = await sessionMessages(sessionId, directory);
   const prompts = [];
   messages.forEach((msg, i) => {
     const text2 = msg.type === "user" ? typedText(msg.message?.content) : null;
@@ -2817,6 +2821,10 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     return cycle;
   }, []);
   const add = (...entries2) => setItems((list) => [...list, ...entries2]);
+  const clearTranscript = () => {
+    setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
+    reprint();
+  };
   const note = (text2, color) => add({ kind: "note", text: text2, color });
   const fail2 = (title2, error, hint) => add({ kind: "error", title: title2, message: error instanceof Error ? error.message : String(error), hint });
   const settle = () => {
@@ -2879,6 +2887,17 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     []
   );
   const builder = useMemo3(() => new TranscriptBuilder(sink, showThinking ?? session.config.show_thinking), []);
+  async function replay(id) {
+    for (const msg of await sessionMessages(id, session.cwd).catch(() => [])) {
+      const content = msg.type === "user" ? msg.message?.content : void 0;
+      const text2 = content === void 0 ? null : typedText(content);
+      if (text2 !== null) add({ kind: "user", text: text2 });
+      else if (isCompactSummary(content)) note("\u273B Conversation compacted", theme.secondary);
+      else builder.handle(msg);
+    }
+    builder.endBlocks();
+    stopPending();
+  }
   const showTurnEnd = (usage) => {
     stopPending();
     if (interruptRef.current) note("  \u23BF  Interrupted \xB7 What should Claude do instead?", theme.error);
@@ -2945,6 +2964,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
           add({ kind: "user", text: once });
           session.send(once);
         } else {
+          if (session.resume) await replay(session.resume);
           await session.start();
           setStatus(null);
           refreshTitle();
@@ -3046,8 +3066,8 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
     setSuggestion("");
     setHadTurn(true);
     refreshTitle();
-    note(`${chalk8.green("\u2714 Resumed")} ${chalk8.dim(id)}`);
-    for (const p of (await listPrompts(id, session.cwd).catch(() => [])).slice(-3)) note(`  \u276F ${oneLine(p.text).slice(0, 100)}`, theme.secondary);
+    clearTranscript();
+    await replay(id);
   }
   async function command(cmd, arg) {
     switch (cmd) {
@@ -3076,8 +3096,7 @@ function App({ session, bridge, interactive, once, showThinking, onExit }) {
         return true;
       }
       case "/clear":
-        setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
-        reprint();
+        clearTranscript();
         return true;
       case "/model":
         if (!arg) {

@@ -27,7 +27,7 @@ import {
   SHORTCUTS,
   type CompletionSource,
 } from "../repl.ts";
-import { getSessions, listPrompts, oneLine, sessionLabel, sessionTitle } from "../sessions.ts";
+import { getSessions, listPrompts, oneLine, isCompactSummary, sessionLabel, sessionMessages, sessionTitle, typedText } from "../sessions.ts";
 import { discoverAllSkills, renderSkillsTable } from "../skills.ts";
 import { TranscriptBuilder, type Item, type Live, type Sink } from "../stream.ts";
 import { BUILTIN_AGENTS } from "../subagents.ts";
@@ -144,6 +144,10 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   }, []);
 
   const add = (...entries: Entry[]) => setItems((list) => [...list, ...entries]);
+  const clearTranscript = () => {
+    setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
+    reprint();
+  };
   const note = (text: string, color?: string) => add({ kind: "note", text, color });
   const fail = (title: string, error: unknown, hint?: string) =>
     add({ kind: "error", title, message: error instanceof Error ? error.message : String(error), hint });
@@ -215,6 +219,19 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
   );
   const builder = useMemo(() => new TranscriptBuilder(sink, showThinking ?? session.config.show_thinking), []);
 
+  /** A resumed conversation's earlier turns, shown again as Claude Code does. */
+  async function replay(id: string): Promise<void> {
+    for (const msg of await sessionMessages(id, session.cwd).catch(() => [])) {
+      const content = msg.type === "user" ? (msg.message as any)?.content : undefined;
+      const text = content === undefined ? null : typedText(content);
+      if (text !== null) add({ kind: "user", text });
+      else if (isCompactSummary(content)) note("✻ Conversation compacted", theme.secondary);
+      else builder.handle(msg as any);
+    }
+    builder.endBlocks();
+    stopPending(); // a call cut off mid-turn has no result coming
+  }
+
   const showTurnEnd = (usage: QueryUsage) => {
     stopPending();
     if (interruptRef.current) note("  ⎿  Interrupted · What should Claude do instead?", theme.error);
@@ -284,9 +301,10 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
           add({ kind: "user", text: once });
           session.send(once);
         } else {
+          if (session.resume) await replay(session.resume); // --resume / --continue
           await session.start();
           setStatus(null);
-          refreshTitle(); // --resume / --continue
+          refreshTitle();
         }
       } catch (error) {
         setStatus(null);
@@ -392,8 +410,8 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
     setSuggestion("");
     setHadTurn(true);
     refreshTitle();
-    note(`${chalk.green("✔ Resumed")} ${chalk.dim(id)}`);
-    for (const p of (await listPrompts(id, session.cwd).catch(() => [])).slice(-3)) note(`  ❯ ${oneLine(p.text).slice(0, 100)}`, theme.secondary);
+    clearTranscript();
+    await replay(id);
   }
 
   async function command(cmd: string, arg: string): Promise<boolean> {
@@ -423,8 +441,7 @@ export function App({ session, bridge, interactive, once, showThinking, onExit }
         return true;
       }
       case "/clear":
-        setItems([{ ...banner, model: resolveModelName(session.model), agent: session.agentName, mode: session.permissionMode }]);
-        reprint();
+        clearTranscript();
         return true;
       case "/model":
         if (!arg) {

@@ -2,6 +2,9 @@ import { describe, expect, mock, test } from "bun:test";
 import { render } from "ink-testing-library";
 import React, { useState } from "react";
 import { stripVTControlCharacters } from "node:util";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgentSession } from "../src/agent.ts";
 import { defaultConfig } from "../src/config.ts";
 import { App, askBridge } from "../src/ui/App.tsx";
@@ -179,6 +182,42 @@ describe("App", () => {
     expect(screen).toContain("Done now.");
     expect(screen).toContain("✻ $0.0123");
     expect(lastFrame()).toContain("$0.0123 · month");
+    session.close();
+  });
+
+  test("--resume shows the conversation so far, a compacted part as one line", async () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), "cagent-resume-")));
+    const id = crypto.randomUUID();
+    const dir = join(defaultConfig().claude_home, "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(dir, { recursive: true });
+    let parentUuid: string | null = null;
+    const entry = (type: string, content: unknown) => {
+      const uuid = crypto.randomUUID();
+      const line = JSON.stringify({ type, uuid, parentUuid, sessionId: id, isSidechain: false, timestamp: new Date().toISOString(), cwd, message: { role: type, content } });
+      parentUuid = uuid;
+      return line;
+    };
+    writeFileSync(
+      join(dir, `${id}.jsonl`),
+      [
+        entry("user", "This session is being continued from a previous conversation that ran out of context."),
+        entry("user", "list files"),
+        entry("assistant", [{ type: "tool_use", id: "t1", name: "WebFetch", input: { url: "https://example.test" } }]),
+        entry("user", [{ type: "tool_result", tool_use_id: "t1", content: "calc.py" }]),
+        entry("assistant", [{ type: "text", text: "Done **now**." }]),
+      ].join("\n") + "\n",
+    );
+    const bridge = askBridge();
+    const session = new AgentSession({ config: { ...defaultConfig(), claude_settings_path: null }, apiKey: "k", cwd, resume: id, query: fakeSdk().query, ask: bridge.ask });
+    const { frames } = render(<App session={session} bridge={bridge} interactive />);
+    await tick(100);
+    const screen = frames.join("\n");
+    expect(screen).toContain("✻ Conversation compacted");
+    expect(screen).not.toContain("> This session is being continued");
+    expect(screen).toContain("> list files");
+    expect(screen).toContain("WebFetch(https://example.test)");
+    expect(screen).toContain("⎿  calc.py");
+    expect(screen).toContain("Done now.");
     session.close();
   });
 
