@@ -14,6 +14,7 @@ import {
   detectClaudeCliDefaults,
   EFFORTS,
   getApiKey,
+  getSavedApiKey,
   loadConfig,
   loadDotEnv,
   maskApiKey,
@@ -326,6 +327,14 @@ async function subcommand(name: string, args: string[], f: Flags): Promise<boole
         const source = process.env.ANTHROPIC_API_KEY ? "Environment (ANTHROPIC_API_KEY)" : config.anthropic_api_key ? `Config file (${CONFIG_FILE})` : "Not found";
         const key = getApiKey();
         console.log(table("Authentication Status", ["Setting", "Value"], [["API Key:", key ? maskApiKey(key) : chalk.red("Not configured")], ["Key Source:", source], ["Isolated Config Dir:", config.claude_home]]));
+      } else if (action === "print-key") {
+        // Claude's apiKeyHelper in sessions on the saved key: the key alone on stdout. Not in --help.
+        const key = getSavedApiKey();
+        if (key) process.stdout.write(`${key}\n`);
+        else {
+          process.stderr.write("no saved key\n");
+          process.exitCode = 1;
+        }
       } else if (action === "logout") {
         const config = loadConfig();
         config.anthropic_api_key = null;

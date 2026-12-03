@@ -141,7 +141,17 @@ export function promptSuggestionsEnabled(config: CagentConfig): boolean {
 export function getApiKey(explicit?: string | null): string | null {
   if (explicit?.trim()) return explicit.trim();
   if (process.env.ANTHROPIC_API_KEY?.trim()) return process.env.ANTHROPIC_API_KEY.trim();
+  return getSavedApiKey();
+}
+
+/** The key saved in the config (`cagent auth login`, or AuraPod's API credits popover). */
+export function getSavedApiKey(): string | null {
   return loadConfig().anthropic_api_key?.trim() || null;
+}
+
+/** True when a session bills to the saved key: no --api-key and no ANTHROPIC_API_KEY. Only those follow a change to it. */
+export function usesSavedKey(explicit?: string | null): boolean {
+  return !explicit?.trim() && !process.env.ANTHROPIC_API_KEY?.trim() && getSavedApiKey() !== null;
 }
 
 export function maskApiKey(key: string | null | undefined): string {
