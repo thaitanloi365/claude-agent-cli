@@ -32,7 +32,7 @@ export function markdown(text: string, width = process.stdout.columns || 80): st
           heading: chalk.bold,
           firstHeading: chalk.bold.underline,
           code: chalk.reset,
-          codespan: chalk.hex(theme.permission),
+          codespan: colorOf(theme.permission),
           link: chalk.blue,
           href: chalk.blue.underline,
         } as any,
@@ -140,8 +140,9 @@ export function shownPath(path: string, cwd = process.cwd()): string {
 export type Hunk = { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] };
 
 type Rgb = readonly [number, number, number];
-/** A colour for code and diffs: RGB, or a 256-colour index where Claude Code names one for 256-colour terminals. */
-type Colour = Rgb | number;
+/** A colour for code and diffs: RGB, a 256-colour index where Claude Code names one for 256-colour terminals, or one of the
+ * terminal's own 16 by chalk's name (the ANSI-only themes). */
+type Colour = Rgb | number | string;
 const CUBE = [0, 95, 135, 175, 215, 255];
 
 /** Claude Code's 256-colour pick for an RGB colour: the nearer of xterm's 6×6×6 cube and its grey ramp. chalk rounds
@@ -163,20 +164,24 @@ function to256([r, g, b]: Rgb): number {
 const chalk256 = new Chalk({ level: 2 });
 
 /** Text in a colour as Claude Code writes it: 24-bit where the terminal has it, else Claude Code's 256-colour pick, even
- * where chalk would bring it down to 16 colours; no colour when colour is off. */
-function fg(colour: Colour) {
+ * where chalk would bring it down to 16 colours; a named one as itself; no colour when colour is off, or for null. */
+function fg(colour: Colour | null): (text: string) => string {
+  if (colour === null) return (text) => text;
+  if (typeof colour === "string") return (chalk as any)[colour];
   if (chalk.level >= 3 && typeof colour !== "number") return chalk.rgb(...colour);
   return (chalk.level ? chalk256 : chalk).ansi256(typeof colour === "number" ? colour : to256(colour));
 }
 
 /** A background, as fg. */
-function bg(colour: Colour) {
+function bg(colour: Colour | null): (text: string) => string {
+  if (colour === null) return (text) => text;
+  if (typeof colour === "string") return (chalk as any)[`bg${colour[0]!.toUpperCase()}${colour.slice(1)}`];
   if (chalk.level >= 3 && typeof colour !== "number") return chalk.bgRgb(...colour);
   return (chalk.level ? chalk256 : chalk).bgAnsi256(typeof colour === "number" ? colour : to256(colour));
 }
 
 // Claude Code's dark diff colours: the row, a changed word on it, and the line number and sign.
-type DiffColours = { row: Colour; word: Colour; mark: Colour };
+type DiffColours = { row: Colour | null; word: Colour | null; mark: Colour };
 const ADDED: DiffColours = { row: [2, 40, 0], word: [4, 71, 0], mark: [80, 200, 80] };
 // Claude Code's own picks for an added row on a 256-colour terminal, where both its greens would round to 22.
 const ADDED_256: DiffColours = { row: 22, word: 28, mark: [80, 200, 80] };
@@ -187,8 +192,11 @@ const ADDED_DALTONIZED: DiffColours = { row: [0, 27, 41], word: [0, 48, 71], mar
 const ADDED_DALTONIZED_256: DiffColours = { row: 17, word: 24, mark: [81, 160, 200] };
 const ADDED_LIGHT_DALTONIZED: DiffColours = { row: [219, 237, 255], word: [179, 217, 255], mark: [36, 87, 138] };
 const REMOVED_LIGHT: DiffColours = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 34, 46] };
-/** Plain code on a coloured row, by theme; elsewhere plain code keeps the terminal's colour. */
-const CODE_TEXT = (): Rgb => (theme.light ? [51, 51, 51] : [248, 248, 242]);
+// The ANSI-only themes: no row colour, only the sign in the terminal's bright green or red, and a removed line dim.
+const ADDED_ANSI: DiffColours = { row: null, word: null, mark: "greenBright" };
+const REMOVED_ANSI: DiffColours = { row: null, word: null, mark: "redBright" };
+/** Plain code on a coloured row, by theme; elsewhere plain code keeps the terminal's colour, but in the ANSI-only themes. */
+const CODE_TEXT = (): Colour => (theme.ansi ? (theme.light ? "black" : "white") : theme.light ? [51, 51, 51] : [248, 248, 242]);
 /** Claude Code's line between two hunks, drawn from the left edge. */
 export const HUNK_BREAK = chalk.dim("...");
 
@@ -206,11 +214,14 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
   let plus = deep ? ADDED : ADDED_256; // an added row's colours, and its code's
   if (theme.daltonized) plus = deep ? ADDED_DALTONIZED : ADDED_DALTONIZED_256;
   if (theme.light) plus = theme.daltonized ? ADDED_LIGHT_DALTONIZED : ADDED_LIGHT;
-  const plusCode = theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
+  if (theme.ansi) plus = ADDED_ANSI;
+  const plusCode = theme.ansi ? CODE_COLOURS_ANSI : theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
+  const minus = theme.ansi ? REMOVED_ANSI : theme.light ? REMOVED_LIGHT : REMOVED;
   // A removed line is plain text; an added one has its code's colours, lighter ones on a 256-colour green.
   const row = (colours: DiffColours, n: number, sign: string, body: string, words: [number, number][], code?: Map<string, Colour | null>) => {
     const pieces: [string, Colour | undefined][] = code ? codeSegments(body, language, code) : [[body, undefined]];
-    return wrap(paint(pieces, words, colours.word)).map((code, i) =>
+    const painted = paint(pieces, words, colours.word);
+    return wrap(colours === REMOVED_ANSI ? chalk.dim(painted) : painted).map((code, i) =>
       bg(colours.row)(fg(colours.mark)((i ? blank : number(n)) + sign) + code + " ".repeat(Math.max(0, room - stringWidth(code)))),
     );
   };
@@ -227,7 +238,7 @@ export function diffRows(hunks: Hunk[], width: number, language: string | null =
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(...row(theme.light ? REMOVED_LIGHT : REMOVED, oldLine++, "-", body, words.get(k) ?? []));
+        lines.push(...row(minus, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
         lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
@@ -297,7 +308,7 @@ export function previewRows(path: string, content: string, width: number): { row
 }
 
 /** Code pieces in their colours (plain ones in the theme's CODE_TEXT), on a brighter background where they fall in a changed word. */
-function paint(pieces: [string, Colour | undefined][], words: [number, number][], word: Colour): string {
+function paint(pieces: [string, Colour | undefined][], words: [number, number][], word: Colour | null): string {
   let at = 0;
   return pieces
     .map(([text, colour]) => {
@@ -426,6 +437,19 @@ const CODE_COLOURS_LIGHT = new Map<string, Colour | null>([
   ["comment", [150, 152, 150]],
   ["meta", [150, 152, 150]],
 ]);
+// Claude Code's code colours in the ANSI-only themes: the terminal's own bright colours, comments in its grey.
+const CODE_COLOURS_ANSI = new Map<string, Colour | null>([
+  ["keyword", "magentaBright"],
+  ["_storage", "cyanBright"],
+  ["built_in", "cyanBright"],
+  ["type", "cyanBright"],
+  ["literal", "blueBright"],
+  ["number", "blueBright"],
+  ["string", "greenBright"],
+  ["title", "yellowBright"],
+  ["comment", "blackBright"],
+  ["meta", "blackBright"],
+]);
 /** Keywords that declare something: Claude Code colours them apart from the rest. */
 const STORAGE = new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
 const BY_NAME = new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
@@ -453,12 +477,12 @@ function sniff(head: string): string | undefined {
 /** One line of code in Claude Code's colours. Each line is highlighted on its own, as Claude Code does. */
 export function highlightLine(line: string, language: string): string {
   return codeSegments(line, language)
-    .map(([text, colour]) => (colour ? fg(colour)(text) : text))
+    .map(([text, colour]) => fg(colour ?? (theme.ansi ? CODE_TEXT() : null))(text))
     .join("");
 }
 
 /** A line of code cut where its colour changes, each piece with Claude Code's colour for it or none for plain text. */
-function codeSegments(line: string, language: string | null, colours: Map<string, Colour | null> = theme.light ? CODE_COLOURS_LIGHT : CODE_COLOURS): [string, Colour | undefined][] {
+function codeSegments(line: string, language: string | null, colours: Map<string, Colour | null> = theme.ansi ? CODE_COLOURS_ANSI : theme.light ? CODE_COLOURS_LIGHT : CODE_COLOURS): [string, Colour | undefined][] {
   let root: any;
   try {
     if (language) root = (highlighter().highlight(line, { language, ignoreIllegals: true }) as any)._emitter.rootNode; // the token tree; highlight.js only exposes it here

@@ -164,6 +164,7 @@ import wrapAnsi from "wrap-ansi";
 var DARK = {
   light: false,
   daltonized: false,
+  ansi: false,
   claude: "#d77757",
   shimmer: "#eb9f7f",
   permission: "#b1b9f9",
@@ -182,6 +183,7 @@ var DARK = {
 var LIGHT = {
   light: true,
   daltonized: false,
+  ansi: false,
   claude: "#d77757",
   shimmer: "#f59575",
   permission: "#5769f7",
@@ -221,12 +223,47 @@ var LIGHT_DALTONIZED = {
   plan: "#336666",
   userBg: "#dcdcdc"
 };
+var DARK_ANSI = {
+  ...DARK,
+  ansi: true,
+  claude: "redBright",
+  shimmer: "yellowBright",
+  permission: "blueBright",
+  success: "greenBright",
+  error: "redBright",
+  warning: "yellowBright",
+  secondary: "white",
+  subtle: "white",
+  bash: "magentaBright",
+  plan: "cyanBright",
+  acceptEdits: "magentaBright",
+  userBg: "blackBright",
+  background: "cyanBright"
+};
+var LIGHT_ANSI = {
+  ...LIGHT,
+  ansi: true,
+  claude: "redBright",
+  shimmer: "yellowBright",
+  permission: "blue",
+  success: "green",
+  error: "red",
+  warning: "yellow",
+  secondary: "blackBright",
+  subtle: "blackBright",
+  bash: "magenta",
+  plan: "cyan",
+  acceptEdits: "magenta",
+  userBg: "white",
+  background: "cyan"
+};
 var theme = { ...DARK };
 function setTheme(name, colorfgbg = process.env.COLORFGBG) {
   const bg2 = Number(colorfgbg?.split(";").at(-1) || NaN);
   const light = name === "auto" ? Number.isInteger(bg2) && bg2 > 6 && bg2 <= 15 && bg2 !== 8 : Boolean(name?.startsWith("light"));
-  const daltonized = Boolean(name?.endsWith("-daltonized"));
-  Object.assign(theme, light ? daltonized ? LIGHT_DALTONIZED : LIGHT : daltonized ? DARK_DALTONIZED : DARK);
+  const kind = name?.endsWith("-daltonized") ? "daltonized" : name?.endsWith("-ansi") ? "ansi" : "";
+  const palettes = light ? { daltonized: LIGHT_DALTONIZED, ansi: LIGHT_ANSI, "": LIGHT } : { daltonized: DARK_DALTONIZED, ansi: DARK_ANSI, "": DARK };
+  Object.assign(theme, palettes[kind]);
 }
 
 // src/render.ts
@@ -245,7 +282,7 @@ function markdown(text2, width = process.stdout.columns || 80) {
           heading: chalk.bold,
           firstHeading: chalk.bold.underline,
           code: chalk.reset,
-          codespan: chalk.hex(theme.permission),
+          codespan: colorOf(theme.permission),
           link: chalk.blue,
           href: chalk.blue.underline
         },
@@ -344,10 +381,14 @@ function to256([r, g, b]) {
 }
 var chalk256 = new Chalk({ level: 2 });
 function fg(colour) {
+  if (colour === null) return (text2) => text2;
+  if (typeof colour === "string") return chalk[colour];
   if (chalk.level >= 3 && typeof colour !== "number") return chalk.rgb(...colour);
   return (chalk.level ? chalk256 : chalk).ansi256(typeof colour === "number" ? colour : to256(colour));
 }
 function bg(colour) {
+  if (colour === null) return (text2) => text2;
+  if (typeof colour === "string") return chalk[`bg${colour[0].toUpperCase()}${colour.slice(1)}`];
   if (chalk.level >= 3 && typeof colour !== "number") return chalk.bgRgb(...colour);
   return (chalk.level ? chalk256 : chalk).bgAnsi256(typeof colour === "number" ? colour : to256(colour));
 }
@@ -359,7 +400,9 @@ var ADDED_DALTONIZED = { row: [0, 27, 41], word: [0, 48, 71], mark: [81, 160, 20
 var ADDED_DALTONIZED_256 = { row: 17, word: 24, mark: [81, 160, 200] };
 var ADDED_LIGHT_DALTONIZED = { row: [219, 237, 255], word: [179, 217, 255], mark: [36, 87, 138] };
 var REMOVED_LIGHT = { row: [255, 220, 220], word: [255, 199, 199], mark: [207, 34, 46] };
-var CODE_TEXT = () => theme.light ? [51, 51, 51] : [248, 248, 242];
+var ADDED_ANSI = { row: null, word: null, mark: "greenBright" };
+var REMOVED_ANSI = { row: null, word: null, mark: "redBright" };
+var CODE_TEXT = () => theme.ansi ? theme.light ? "black" : "white" : theme.light ? [51, 51, 51] : [248, 248, 242];
 var HUNK_BREAK = chalk.dim("...");
 function diffRows(hunks, width, language = null) {
   const digits = String(Math.max(1, ...hunks.map((h) => Math.max(h.oldStart + h.oldLines, h.newStart + h.newLines) - 1))).length;
@@ -371,10 +414,13 @@ function diffRows(hunks, width, language = null) {
   let plus = deep ? ADDED : ADDED_256;
   if (theme.daltonized) plus = deep ? ADDED_DALTONIZED : ADDED_DALTONIZED_256;
   if (theme.light) plus = theme.daltonized ? ADDED_LIGHT_DALTONIZED : ADDED_LIGHT;
-  const plusCode = theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
+  if (theme.ansi) plus = ADDED_ANSI;
+  const plusCode = theme.ansi ? CODE_COLOURS_ANSI : theme.light ? CODE_COLOURS_LIGHT : deep ? CODE_COLOURS : ADDED_CODE_256;
+  const minus = theme.ansi ? REMOVED_ANSI : theme.light ? REMOVED_LIGHT : REMOVED;
   const row = (colours, n2, sign, body, words, code) => {
     const pieces = code ? codeSegments(body, language, code) : [[body, void 0]];
-    return wrap(paint(pieces, words, colours.word)).map(
+    const painted = paint(pieces, words, colours.word);
+    return wrap(colours === REMOVED_ANSI ? chalk.dim(painted) : painted).map(
       (code2, i) => bg(colours.row)(fg(colours.mark)((i ? blank : number(n2)) + sign) + code2 + " ".repeat(Math.max(0, room - stringWidth(code2))))
     );
   };
@@ -391,7 +437,7 @@ function diffRows(hunks, width, language = null) {
       const body = line.slice(1);
       if (line[0] === "-") {
         removed++;
-        lines.push(...row(theme.light ? REMOVED_LIGHT : REMOVED, oldLine++, "-", body, words.get(k) ?? []));
+        lines.push(...row(minus, oldLine++, "-", body, words.get(k) ?? []));
       } else if (line[0] === "+") {
         added++;
         lines.push(...row(plus, newLine++, "+", body, words.get(k) ?? [], plusCode));
@@ -555,6 +601,18 @@ var CODE_COLOURS_LIGHT = /* @__PURE__ */ new Map([
   ["comment", [150, 152, 150]],
   ["meta", [150, 152, 150]]
 ]);
+var CODE_COLOURS_ANSI = /* @__PURE__ */ new Map([
+  ["keyword", "magentaBright"],
+  ["_storage", "cyanBright"],
+  ["built_in", "cyanBright"],
+  ["type", "cyanBright"],
+  ["literal", "blueBright"],
+  ["number", "blueBright"],
+  ["string", "greenBright"],
+  ["title", "yellowBright"],
+  ["comment", "blackBright"],
+  ["meta", "blackBright"]
+]);
 var STORAGE = /* @__PURE__ */ new Set(["const", "let", "var", "function", "class", "type", "interface", "enum", "namespace", "module", "def", "fn", "func", "struct", "trait", "impl"]);
 var BY_NAME = /* @__PURE__ */ new Map([["Dockerfile", "dockerfile"], ["Makefile", "makefile"], ["Rakefile", "ruby"], ["Gemfile", "ruby"], ["CMakeLists", "cmake"]]);
 function codeLanguage(path, content = "") {
@@ -574,9 +632,9 @@ function sniff(head) {
   return ["python", "ruby", "perl"].find((word) => first.includes(word)) ?? (first.includes("node") ? "javascript" : void 0);
 }
 function highlightLine(line, language) {
-  return codeSegments(line, language).map(([text2, colour]) => colour ? fg(colour)(text2) : text2).join("");
+  return codeSegments(line, language).map(([text2, colour]) => fg(colour ?? (theme.ansi ? CODE_TEXT() : null))(text2)).join("");
 }
-function codeSegments(line, language, colours = theme.light ? CODE_COLOURS_LIGHT : CODE_COLOURS) {
+function codeSegments(line, language, colours = theme.ansi ? CODE_COLOURS_ANSI : theme.light ? CODE_COLOURS_LIGHT : CODE_COLOURS) {
   let root;
   try {
     if (language) root = highlighter().highlight(line, { language, ignoreIllegals: true })._emitter.rootNode;

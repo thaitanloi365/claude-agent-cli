@@ -71,15 +71,16 @@ describe("theme", () => {
     }
     const drawn = (name: string | null, bg?: string) => {
       setTheme(name, bg);
-      return `${theme.light ? "light" : "dark"}${theme.daltonized ? "-daltonized" : ""}`;
+      return `${theme.light ? "light" : "dark"}${theme.daltonized ? "-daltonized" : ""}${theme.ansi ? "-ansi" : ""}`;
     };
     try {
-      const names = ["dark", "light", "light-ansi", "dark-daltonized", "light-daltonized", null];
-      expect(names.map((name) => drawn(name, "15;7"))).toEqual(["dark", "light", "light", "dark-daltonized", "light-daltonized", "dark"]);
+      const names = ["dark", "light", "dark-ansi", "light-ansi", "dark-daltonized", "light-daltonized", "nonsense", null];
+      expect(names.map((name) => drawn(name, "15;7"))).toEqual(["dark", "light", "dark-ansi", "light-ansi", "dark-daltonized", "light-daltonized", "dark", "dark"]);
       // auto: background 0 to 6 and 8 are dark, 7 and 9 to 15 light; none or nonsense is dark
       const backgrounds = ["15;0", "0;8", "0;7", "0;default;15", "0;9", "", undefined, "0;16"];
       expect(backgrounds.map((bg) => drawn("auto", bg))).toEqual(["dark", "dark", "light", "light", "light", "dark", "dark", "dark"]);
       expect([drawn("dark-daltonized"), theme.claude, theme.success]).toEqual(["dark-daltonized", "#ff9933", "#3399ff"]); // Claude Code's colour-blind orange and blue
+      expect([drawn("light-ansi"), theme.claude, theme.secondary]).toEqual(["light-ansi", "redBright", "blackBright"]); // the terminal's own colours
     } finally {
       setTheme("dark");
     }

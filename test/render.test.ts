@@ -73,6 +73,29 @@ describe("highlightLine", () => {
     }
   });
 
+  test("the ANSI-only themes use the terminal's own 16 colours, as Claude Code's do: no row colour, a dim removed line", () => {
+    const level = chalk.level;
+    const hunk = [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" // sum", "-let sum = 0;", "+let sum = 10;"] }];
+    try {
+      chalk.level = 3; // 16-colour codes even where the terminal has 24-bit colour
+      setTheme("dark-ansi");
+      const [context, minus, plus] = diffRows(hunk, 30, "ts").lines as [string, string, string];
+      expect([context, minus, plus].join("")).not.toMatch(/\x1b\[(4[0-9]|10[0-7]|48;)/); // no backgrounds at all
+      expect(context).toContain("\x1b[90m// sum"); // a comment in the terminal's grey
+      expect(minus).toContain("\x1b[91m 2 -"); // the sign in bright red
+      expect(minus).toContain("\x1b[2m\x1b[37mlet sum = "); // the line dim, in white
+      expect(plus).toContain("\x1b[92m 2 +"); // bright green
+      expect(plus).toContain("\x1b[96mlet"); // a declaration in bright cyan
+      expect(plus).toContain("\x1b[94m10"); // a number in bright blue
+      expect(highlightLine("x = 1;", "ts")).toContain("\x1b[37mx "); // plain code in white, in previews too
+      setTheme("light-ansi");
+      expect(highlightLine("x = 1;", "ts")).toContain("\x1b[30mx "); // and in black on a light terminal
+    } finally {
+      setTheme("dark");
+      chalk.level = level;
+    }
+  });
+
   test("a file's language comes from its name, its extension, then its first line; plain text has none", () => {
     const picks = [["/r/Dockerfile"], ["/r/CMakeLists.txt"], ["/r/a.TS"], ["/r/run", "#!/usr/bin/env python3\n"], ["/r/a.txt"], ["/r/notes", "hello"]] as const;
     expect(picks.map(([path, content]) => codeLanguage(path, content))).toEqual(["dockerfile", "cmake", "ts", "python", null, null]);
