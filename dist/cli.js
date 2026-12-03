@@ -332,6 +332,8 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     input.off("data", onData);
     input.setRawMode(wasRaw);
     input.pause();
+    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "");
+    if (keys) input.unshift(Buffer.from(keys, "latin1"));
   }
 }
 var themeListeners = /* @__PURE__ */ new Set();

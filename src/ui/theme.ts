@@ -198,6 +198,9 @@ export async function terminalBackground(input = process.stdin, output = process
     input.off("data", onData);
     input.setRawMode(wasRaw);
     input.pause();
+    // Keys typed while asking go back to the front of stdin for Ink to read, as in Claude Code; only the answers are taken.
+    const keys = reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "");
+    if (keys) input.unshift(Buffer.from(keys, "latin1"));
   }
 }
 
@@ -211,8 +214,8 @@ export function onThemeChange(listener: () => void): () => void {
 
 /** For "auto", as Claude Code does: asks the terminal to report theme changes (mode 2031), and on each report asks for its
  * background again and switches to it. Ink reads stdin with read(), which also emits "data", so the report is seen here
- * without taking it from Ink; Ink's listener is held back while asking, or the answer would reach the prompt as typed text.
- * shortcut: keys typed in the few milliseconds of asking are dropped with the answer. Returns how to stop. */
+ * without taking it from Ink; Ink's listener is held back while asking, or the answer would reach the prompt as typed text,
+ * and gets the keys typed meanwhile afterwards. Returns how to stop. */
 export function watchTerminalTheme(input = process.stdin, output = process.stdout): () => void {
   if (!input.isTTY || !output.isTTY) return () => {};
   let asking = false;

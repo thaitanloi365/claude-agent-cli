@@ -125,6 +125,10 @@ describe("terminal background", () => {
     expect(await plain(["\x1b]11;rgb:ff", "ff/ffff/ffff\x07\x1b[?1;2", "c"])).toBe("light"); // split across reads
     expect(await plain(["\x1b[?1;2;4c"])).toBeUndefined(); // only the device attributes: no OSC 11 here
     expect(await plain([], 20)).toBeUndefined(); // no answer at all: gives up
+    // keys typed while asking go back to stdin for Ink, without the answers
+    const { input, output } = terminal(() => ["a", "\x1b]11;rgb:ffff/ffff/ffff\x07", "é", "\x1b[?62;22c"]);
+    expect(await terminalBackground(input as any, output as any, 500, null)).toBe("light");
+    expect(String(input.read())).toBe("aé");
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });
@@ -160,7 +164,7 @@ describe("terminal background", () => {
     const input = Object.assign(new PassThrough(), { isTTY: true, isRaw: true, setRawMode(on: boolean) { input.isRaw = on; return input; } });
     let background = "rgb:ffff/ffff/ffff";
     const written: string[] = [];
-    const output = { isTTY: true, write: (text: string) => (written.push(text), text.startsWith("\x1b]11;?") && setTimeout(() => input.write(`\x1b]11;${background}\x07\x1b[?62c`), 5), true) };
+    const output = { isTTY: true, write: (text: string) => (written.push(text), text.startsWith("\x1b]11;?") && setTimeout(() => input.write(`k\x1b]11;${background}\x07\x1b[?62c`), 5), true) }; // "k" typed meanwhile
     const ink: string[] = []; // what Ink reads, as Ink reads it
     const read = () => {
       for (let chunk; (chunk = input.read()) !== null; ) ink.push(String(chunk));
@@ -175,7 +179,7 @@ describe("terminal background", () => {
       input.write("\x1b[?997;2n"); // the terminal went light
       await tick();
       expect([theme.light, redraws, written[0], input.listeners("readable")]).toEqual([true, 1, "\x1b[?2031h", [read]]);
-      expect(ink.join("")).toBe("\x1b[?997;2n"); // Ink saw the report (and drops it), never the answer
+      expect(ink.join("")).toBe("\x1b[?997;2nk"); // Ink saw the report (and drops it) and the key typed meanwhile, never the answer
       input.write("\x1b[?997;2n"); // reported again, still light: nothing to redraw
       await tick();
       expect(redraws).toBe(1);
