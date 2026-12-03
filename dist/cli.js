@@ -337,7 +337,8 @@ async function terminalBackground(input = process.stdin, output = process.stdout
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
     if (keys.length) input.unshift(keys);
-    if (cut) dropRest(input, cut.startsWith("\x1B[") ? /^[\d;]+c/ : cut.endsWith("\x1B") ? /^\\/ : /^[0-9a-z:/#;]*(?:\x07|\x1b\\)/i, keys);
+    const rest = !cut || cut.endsWith("\x1B") ? null : cut.startsWith("\x1B[") ? /^[\d;]+c/ : /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i;
+    if (rest) dropRest(input, rest, keys);
   }
 }
 function dropRest(input, rest, given) {

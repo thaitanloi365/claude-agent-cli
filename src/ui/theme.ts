@@ -207,12 +207,15 @@ export async function terminalBackground(input = process.stdin, output = process
     const cut = UNFINISHED.exec(reply)?.[0];
     const keys = Buffer.from(reply.replace(new RegExp(ANSWER.source, "g"), "").replace(new RegExp(ATTRIBUTES.source, "g"), "").replace(UNFINISHED, ""), "latin1");
     if (keys.length) input.unshift(keys);
-    if (cut) dropRest(input, cut.startsWith("\x1b[") ? /^[\d;]+c/ : cut.endsWith("\x1b") ? /^\\/ : /^[0-9a-z:/#;]*(?:\x07|\x1b\\)/i, keys);
+    // A rest counts only with colour characters before its end: a bare end (ESC \, BEL) or a lone "\" is also a key (Alt+\,
+    // Ctrl+G, \), so it passes; the prompt ignores the first two.
+    const rest = !cut || cut.endsWith("\x1b") ? null : cut.startsWith("\x1b[") ? /^[\d;]+c/ : /^[0-9a-z:/#;]+(?:\x07|\x1b\\)/i;
+    if (rest) dropRest(input, rest, keys);
   }
 }
 
-/** Takes the rest of a stalled answer out of what Ink reads next, should it come within 10 s: `rest` matches only an answer's
- * ending (no key starts that way), so typed keys pass, and the keys put back before it (`given`) are not looked at. */
+/** Takes the rest of a stalled answer out of what Ink reads next, should it come within 10 s: `rest` matches only what no key
+ * sends, so typed keys pass, and the keys put back before it (`given`) are not looked at. */
 function dropRest(input: NodeJS.ReadStream, rest: RegExp, given: Buffer): void {
   const read = input.read;
   let skip: number | undefined;

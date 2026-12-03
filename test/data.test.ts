@@ -157,6 +157,7 @@ describe("terminal background", () => {
     let t = await stalled(["k\x1b]11;rgb:ffff/ff"]);
     expect([t.background, t.read()]).toEqual([undefined, "k"]); // the key typed while asking, put back
     expect(await t.next("hi")).toBe("hi"); // typed before the rest came
+    expect([await t.next("\x1b\\"), await t.next("\x07")]).toEqual(["\x1b\\", "\x07"]); // Alt+\ and Ctrl+G: an answer's end alone is a key too
     expect(await t.next("ff/ffff\x07x")).toBe("x"); // the rest taken, the key after it kept
     expect(await t.next("ff\x07")).toBe("ff\x07"); // once taken, nothing more is
     t = await stalled(["é\x1b]11;rgb:0/0"], "utf8");
@@ -164,6 +165,8 @@ describe("terminal background", () => {
     expect(await t.next("/0\x1b\\ok")).toBe("ok"); // ST-terminated rest, read as utf8 strings
     t = await stalled(["\x1b]11;rgb:0/0/0\x07\x1b[?62;"]);
     expect([t.background, await t.next("c"), await t.next("22c")]).toEqual(["dark", "c", ""]); // a typed "c" isn't a rest
+    t = await stalled(["\x1b]11;rgb:0/0/0\x1b"]); // cut between the two bytes of its end: the "\\" left is a key too
+    expect(await t.next("\\")).toBe("\\");
     const quiet = { isTTY: false, write: () => expect.unreachable() };
     expect(await terminalBackground(new PassThrough() as any, quiet as any)).toBeUndefined(); // not a terminal: never asks
   });
